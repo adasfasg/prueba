@@ -223,12 +223,31 @@ export default function ServerOwnerDashboard() {
                               {ev.platform}
                             </span>
                           </td>
-                          <td className="p-4 font-mono">{(ev.duration_minutes / 60).toFixed(1)} horas</td>
-                          <td className="p-4">
-                            <span className="text-white font-bold">{ev.avg_viewers}</span> 
-                            <span className="text-slate-500 text-[10px] ml-1">(Pico: {ev.peak_viewers})</span>
+                          <td className="p-4 font-mono">
+                            {ev.type === 'video' || ev.type === 'post'
+                              ? (ev.type === 'post' ? 'Publicidad' : 'Video')
+                              : `${(ev.duration_minutes / 60).toFixed(1)} horas`}
                           </td>
-                          <td className="p-4 font-bold text-emerald-400">{ev.total_views}</td>
+                          <td className="p-4">
+                            {ev.type === 'video' || ev.type === 'post' ? (
+                              <span className="text-slate-500 text-[11px]">Publicación</span>
+                            ) : (
+                              <>
+                                <span className="text-white font-bold">{ev.avg_viewers}</span>
+                                <span className="text-slate-500 text-[10px] ml-1">(Pico: {ev.peak_viewers})</span>
+                                {ev.platform === 'TikTok' ? (
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    ❤️ {ev.likes_count || 0} · 💬 {ev.comments_count || 0} · 🔁 {ev.shares_count || 0}
+                                  </div>
+                                ) : (ev.chat_participants > 0 && (
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    💬 Chat: {ev.chat_participants}
+                                  </div>
+                                ))}
+                              </>
+                            )}
+                          </td>
+                          <td className="p-4 font-bold text-emerald-400">{ev.type === 'video' || ev.type === 'post' ? '-' : ev.total_views}</td>
                           <td className="p-4">
                             {screenshots.length > 0 ? (
                               <div className="flex gap-1.5 flex-wrap">

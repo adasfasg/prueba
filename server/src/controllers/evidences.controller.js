@@ -1,5 +1,6 @@
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
+const { calculatePayableDuration } = require('../services/payableHours.service');
 
 function getEvidences(req, res) {
   const { role, id: userId } = req.user;
@@ -9,10 +10,11 @@ function getEvidences(req, res) {
     SELECT 
       ae.id, ae.campaign_id, ae.creator_id, ae.type, ae.platform, ae.content_url,
       ae.activity_date, ae.duration_minutes, ae.avg_viewers, ae.peak_viewers, ae.total_views,
+      ae.likes_count, ae.comments_count, ae.shares_count, ae.chat_participants,
       ae.evidence_screenshots, ae.creator_notes, ae.internal_notes, ae.status, ae.rejection_reason,
       ae.reviewed_by_user_id, ae.reviewed_at, ae.paid_at, ae.paid_by_user_id,
       ae.payout_amount, ae.payment_reference, ae.payment_notes, ae.created_at,
-      c.name as campaign_name,
+      c.name as campaign_name, c.target_hours as campaign_target_hours,
       s.id as server_id, s.name as server_name, s.game as server_game, s.logo_url as server_logo,
       s.owner_user_id, s.pm_user_id,
       u_creator.full_name as creator_full_name, u_creator.username as creator_username,
@@ -73,12 +75,17 @@ function getEvidences(req, res) {
 
     const hourlyRate = parseFloat(ev.hourly_rate_internal) || 0;
     const fixedRate = parseFloat(ev.fixed_rate_internal) || 0;
-    const hours = (ev.duration_minutes || 0) / 60;
-    const suggestedPayout = parseFloat(((hours * hourlyRate) + fixedRate).toFixed(2));
+    const durInfo = calculatePayableDuration(ev.duration_minutes, ev.campaign_target_hours);
+    const payableHoursExact = durInfo.payable_minutes / 60;
+    const suggestedPayout = parseFloat(((payableHoursExact * hourlyRate) + fixedRate).toFixed(2));
 
     const item = {
       ...ev,
       evidence_screenshots: screenshots,
+      payable_minutes: durInfo.payable_minutes,
+      payable_hours: durInfo.payable_hours,
+      max_hours_per_delivery: durInfo.max_hours_per_delivery,
+      is_hours_capped: durInfo.is_hours_capped,
       suggested_payout: suggestedPayout
     };
 
@@ -107,11 +114,16 @@ function createEvidence(req, res) {
   const {
     campaign_id, type = 'stream', platform = 'Twitch', content_url,
     activity_date, duration_minutes = 0, avg_viewers = 0, peak_viewers = 0,
-    total_views = 0, creator_notes
+    total_views = 0, likes_count = 0, comments_count = 0, shares_count = 0,
+    chat_participants = 0, creator_notes
   } = req.body;
 
   if (!campaign_id || !content_url || !activity_date) {
     return res.status(400).json({ error: 'La campaña, el enlace de contenido y la fecha son obligatorios.' });
+  }
+
+  if ((type === 'video' || type === 'post') && !['TikTok', 'YouTube'].includes(platform)) {
+    return res.status(400).json({ error: 'Para Video o Publicidad solo se permiten las plataformas TikTok o YouTube.' });
   }
 
   // MODIFICACIÓN: Procesar si se adjuntó un archivo físico con multer o viene por texto
@@ -182,31 +194,17 @@ function createEvidence(req, res) {
     }
   }
 
-  if (campaign.target_hours && campaign.target_hours > 0) {
-    const reqDuration = parseInt(duration_minutes, 10) || 0;
-    const minutesRow = db.prepare(`
-      SELECT COALESCE(SUM(duration_minutes), 0) as total_min
-      FROM activity_evidences
-      WHERE campaign_id = ? AND status != 'rejected'
-    `).get(campaign_id);
-    const currentMinutes = minutesRow ? minutesRow.total_min : 0;
-    const maxMinutes = Math.round(campaign.target_hours * 60);
+  // Nota de negocio: El límite de horas de campaña (target_hours) aplica como tope máximo pagable por entrega,
+  // sin bloquear ni invalidar el registro si el streamer transmite más tiempo.
 
-    if (currentMinutes + reqDuration > maxMinutes) {
-      const remainingMinutes = Math.max(0, maxMinutes - currentMinutes);
-      const remainingHours = (remainingMinutes / 60).toFixed(1);
-      return res.status(400).json({
-        error: `La duración ingresada (${(reqDuration / 60).toFixed(1)}h) excede el cupo de horas disponible (${remainingHours}h restantes de un límite de ${campaign.target_hours}h) para la campaña "${campaign.name}".`
-      });
-    }
-  }
-
+  const isVideoOrAd = type === 'video' || type === 'post';
   const result = db.prepare(`
     INSERT INTO activity_evidences (
       campaign_id, creator_id, type, platform, content_url, activity_date,
-      duration_minutes, avg_viewers, peak_viewers, total_views, evidence_screenshots,
-      creator_notes, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'review')
+      duration_minutes, avg_viewers, peak_viewers, total_views,
+      likes_count, comments_count, shares_count, chat_participants,
+      evidence_screenshots, creator_notes, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'review')
   `).run(
     campaign_id,
     creatorId,
@@ -214,12 +212,16 @@ function createEvidence(req, res) {
     platform,
     content_url.trim(),
     activity_date,
-    parseInt(duration_minutes, 10) || 0,
-    parseInt(avg_viewers, 10) || 0,
-    parseInt(peak_viewers, 10) || 0,
-    parseInt(total_views, 10) || 0,
-    JSON.stringify(screenshotsArray), // Guardamos el array como JSON en la base de datos
-    creator_notes || null
+    isVideoOrAd ? 0 : (parseInt(duration_minutes, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(avg_viewers, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(peak_viewers, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(total_views, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(likes_count, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(comments_count, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(shares_count, 10) || 0),
+    isVideoOrAd ? 0 : (parseInt(chat_participants, 10) || 0),
+    JSON.stringify(isVideoOrAd ? [] : screenshotsArray),
+    isVideoOrAd ? null : (creator_notes || null)
   );
 
   const evidenceId = Number(result.lastInsertRowid);
@@ -251,8 +253,14 @@ function createEvidence(req, res) {
 
   logAudit(userId, 'EVIDENCE_SUBMITTED', 'activity_evidences', evidenceId, { campaignId: campaign_id, platform }, req);
 
+  const durInfo = calculatePayableDuration(isVideoOrAd ? 0 : duration_minutes, campaign.target_hours);
+
   return res.status(201).json({
     id: evidenceId,
+    payable_minutes: durInfo.payable_minutes,
+    payable_hours: durInfo.payable_hours,
+    max_hours_per_delivery: durInfo.max_hours_per_delivery,
+    is_hours_capped: durInfo.is_hours_capped,
     message: 'Actividad registrada correctamente y enviada para revisión por el PM.'
   });
 }

@@ -1,5 +1,6 @@
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
+const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection } = require('../services/payableHours.service');
 
 function getCampaigns(req, res) {
   const { role, id: userId } = req.user;
@@ -9,6 +10,7 @@ function getCampaigns(req, res) {
       c.id, c.name, c.server_id, c.pm_user_id, c.status, c.start_date, c.end_date,
       c.objective, c.requirements, c.budget_internal, c.target_evidences, c.target_hours, c.pm_fee, c.notes, c.created_at,
       s.name as server_name, s.game as server_game, s.budget as server_budget, s.logo_url as server_logo,
+      s.allow_referrals as server_allow_referrals, s.referral_upload_day as server_referral_upload_day,
       s.owner_user_id,
       pm.full_name as pm_name, pm.email as pm_email,
       (SELECT COUNT(*) FROM campaign_creators cc WHERE cc.campaign_id = c.id) as creators_count,
@@ -77,7 +79,7 @@ function getCampaigns(req, res) {
     const creators = db.prepare(`
       SELECT 
         u.id as user_id,
-        cp.alias, cp.avatar_url,
+        cp.alias, cp.avatar_url, cp.hourly_rate_internal, cp.fixed_rate_internal,
         cc.agreement_terms, cc.payout_internal, cc.assigned_at
       FROM campaign_creators cc
       JOIN users u ON cc.creator_id = u.id
@@ -119,7 +121,8 @@ function getCampaigns(req, res) {
       const approvedPendingExpense = approvedEvidences.reduce((acc, ev) => {
         const hRate = parseFloat(ev.hourly_rate_internal) || 0;
         const fRate = parseFloat(ev.fixed_rate_internal) || 0;
-        const hours = (ev.duration_minutes || 0) / 60;
+        const durInfo = calculatePayableDuration(ev.duration_minutes, c.target_hours);
+        const hours = durInfo.payable_minutes / 60;
         return acc + (hours * hRate) + fRate;
       }, 0);
 
@@ -164,8 +167,19 @@ function getCampaigns(req, res) {
     const creatorsCount = creators.length;
     const totalTargetEvidences = creatorsCount > 0 ? targetEvsPerCreator * creatorsCount : targetEvsPerCreator;
     const targetHrs = parseFloat(c.target_hours) || 0;
+    const totalTargetHours = calculateCampaignTotalPayableHours(targetHrs, targetEvsPerCreator, creatorsCount);
     const actualHours = parseFloat(((c.campaign_duration_minutes || 0) / 60).toFixed(1));
     const actualEvs = c.approved_evidences_count || c.total_evidences_count || 0;
+
+    const campaignApprovedDurations = db.prepare(`
+      SELECT duration_minutes
+      FROM activity_evidences
+      WHERE campaign_id = ? AND status IN ('approved', 'paid')
+    `).all(c.id);
+    const campaignPayableMinutes = campaignApprovedDurations.reduce((sum, row) => {
+      return sum + calculatePayableDuration(row.duration_minutes, targetHrs).payable_minutes;
+    }, 0);
+    const campaignPayableHours = parseFloat((campaignPayableMinutes / 60).toFixed(1));
 
     const enrichedCreators = creators.map(cr => {
       // Query deliveries / evidences for this creator in this campaign
@@ -180,10 +194,20 @@ function getCampaigns(req, res) {
         WHERE ae.campaign_id = ? AND ae.creator_id = ? AND ae.status != 'rejected'
       `).get(c.id, cr.user_id);
 
+      const creatorApprovedRows = db.prepare(`
+        SELECT duration_minutes
+        FROM activity_evidences
+        WHERE campaign_id = ? AND creator_id = ? AND status IN ('approved', 'paid')
+      `).all(c.id, cr.user_id);
+      const creatorPayableMinutes = creatorApprovedRows.reduce((sum, row) => {
+        return sum + calculatePayableDuration(row.duration_minutes, targetHrs).payable_minutes;
+      }, 0);
+
       const creatorApprovedEvs = statsRow?.approved_evidences || 0;
       const creatorTotalEvs = statsRow?.total_evidences || 0;
       const creatorApprovedMins = statsRow?.approved_minutes || 0;
       const creatorHours = parseFloat((creatorApprovedMins / 60).toFixed(1));
+      const creatorPayableHours = parseFloat((creatorPayableMinutes / 60).toFixed(1));
 
       const creatorProgress = targetEvsPerCreator > 0 
         ? Math.min(100, Math.round((creatorApprovedEvs / targetEvsPerCreator) * 100)) 
@@ -200,6 +224,7 @@ function getCampaigns(req, res) {
         approved_evidences: creatorApprovedEvs,
         total_evidences: creatorTotalEvs,
         hours_streamed: creatorHours,
+        payable_hours: creatorPayableHours,
         total_views: statsRow?.total_views || 0,
         progress_percentage: creatorProgress,
         is_completed: isCompleted,
@@ -208,7 +233,11 @@ function getCampaigns(req, res) {
           : 'Activo'
       };
 
-      // Strip internal payout for server owner and other creators
+      // Strip internal payout & private hourly/fixed rates from non-admin/ops roles
+      if (role !== 'super_admin' && role !== 'director_ops') {
+        delete creatorObj.hourly_rate_internal;
+        delete creatorObj.fixed_rate_internal;
+      }
       if (role === 'server_owner' || (role === 'creator' && cr.user_id !== userId)) {
         delete creatorObj.payout_internal;
       }
@@ -217,6 +246,8 @@ function getCampaigns(req, res) {
 
     const result = {
       ...c,
+      server_allow_referrals: Boolean(c.server_allow_referrals),
+      server_referral_upload_day: c.server_allow_referrals ? (c.server_referral_upload_day || null) : null,
       assigned_pms: assignedPms,
       pm_ids: pmIds,
       pm_names: pmNames,
@@ -227,9 +258,28 @@ function getCampaigns(req, res) {
       total_target_evidences: totalTargetEvidences,
       creators_count: creatorsCount,
       target_hours: targetHrs,
+      max_hours_per_delivery: targetHrs,
+      total_target_hours: totalTargetHours,
       actual_hours: actualHours,
+      payable_hours: campaignPayableHours,
       evidences_progress_percentage: totalTargetEvidences > 0 ? Math.min(100, Math.round((actualEvs / totalTargetEvidences) * 100)) : null,
-      hours_progress_percentage: targetHrs > 0 ? Math.min(100, Math.round((actualHours / targetHrs) * 100)) : null,
+      hours_progress_percentage: totalTargetHours > 0 ? Math.min(100, Math.round((campaignPayableHours / totalTargetHours) * 100)) : null,
+      ...(function () {
+        if (role !== 'super_admin' && role !== 'director_ops') {
+          return { saved_projection: null, budget_projection: null };
+        }
+        const savedProjRow = db.prepare(`
+          SELECT p.*, u.full_name as updated_by_name
+          FROM campaign_budget_projections p
+          LEFT JOIN users u ON p.updated_by_user_id = u.id
+          WHERE p.campaign_id = ?
+        `).get(c.id);
+        const eff = buildEffectiveCampaignProjection(c, creators, savedProjRow);
+        return {
+          saved_projection: eff.saved_projection,
+          budget_projection: eff.projection
+        };
+      })(),
       financials,
       creators: enrichedCreators
     };

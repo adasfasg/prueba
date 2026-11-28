@@ -38,6 +38,24 @@ export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('pmforgex_token'));
   const [loading, setLoading] = useState(true);
 
+  const refreshUser = async (overrideToken) => {
+    const activeToken = overrideToken || token || localStorage.getItem('pmforgex_token');
+    if (!activeToken) return null;
+    try {
+      const res = await fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${activeToken}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setUser(data.user);
+        return data.user;
+      }
+    } catch (err) {
+      console.error('Error refreshing user:', err);
+    }
+    return null;
+  };
+
   useEffect(() => {
     async function verifyUser() {
       const savedToken = localStorage.getItem('pmforgex_token');
@@ -133,6 +151,7 @@ export function AuthProvider({ children }) {
       requestLogin, 
       verify2FA, 
       resend2FA, 
+      refreshUser,
       logout, 
       getDashboardRoute 
     }}>

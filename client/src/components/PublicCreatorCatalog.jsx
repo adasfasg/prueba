@@ -228,6 +228,22 @@ export default function PublicCreatorCatalog({ onSelectCreatorForContact }) {
                       {creator.bio || 'Sin descripción disponible.'}
                     </p>
 
+                    {/* Audience Metrics */}
+                    <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                      <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80">
+                        <div className="text-[10px] text-slate-500 font-semibold">Seguidores</div>
+                        <div className="text-xs font-extrabold text-amber-400 mt-0.5">{creator.total_followers || '0'}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80">
+                        <div className="text-[10px] text-slate-500 font-semibold">Media</div>
+                        <div className="text-xs font-extrabold text-emerald-400 mt-0.5">{Number(creator.avg_viewers || 0).toLocaleString()}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80">
+                        <div className="text-[10px] text-slate-500 font-semibold">Duración</div>
+                        <div className="text-xs font-extrabold text-orange-400 mt-0.5">{Number(creator.avg_duration_hours || 0).toFixed(1)}h</div>
+                      </div>
+                    </div>
+
                     {/* Games & Platforms Tags Seguros */}
                     <div className="mt-4 flex flex-wrap gap-1.5">
                       {safeGames.map((g, idx) => (

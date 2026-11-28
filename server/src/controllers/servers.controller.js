@@ -1,12 +1,35 @@
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
 
+function normalizeReferralSettings(allowReferralsRaw, referralUploadDayRaw) {
+  const isEnabled =
+    allowReferralsRaw === true ||
+    allowReferralsRaw === 1 ||
+    allowReferralsRaw === '1' ||
+    String(allowReferralsRaw).toLowerCase() === 'true' ||
+    String(allowReferralsRaw).toLowerCase() === 'si' ||
+    String(allowReferralsRaw).toLowerCase() === 'sí';
+
+  if (!isEnabled) {
+    return { allow_referrals: 0, referral_upload_day: null };
+  }
+
+  const scheduleDay = typeof referralUploadDayRaw === 'string' ? referralUploadDayRaw.trim() : '';
+  if (!scheduleDay) {
+    return {
+      error: 'Debes seleccionar el día programado para subir los datos de referidos.'
+    };
+  }
+
+  return { allow_referrals: 1, referral_upload_day: scheduleDay };
+}
+
 function getServers(req, res) {
   const { role, id: userId } = req.user;
 
   let query = `
     SELECT 
-      s.id, s.name, s.game, s.status, s.contact_info, s.budget, s.logo_url, s.website_url, s.notes, s.created_at,
+      s.id, s.name, s.game, s.status, s.contact_info, s.budget, s.logo_url, s.website_url, s.allow_referrals, s.referral_upload_day, s.notes, s.created_at,
       s.owner_user_id,
       owner.full_name as owner_name, owner.email as owner_email,
       s.pm_user_id,
@@ -70,6 +93,8 @@ function getServers(req, res) {
 
     return {
       ...server,
+      allow_referrals: Boolean(server.allow_referrals),
+      referral_upload_day: server.allow_referrals ? (server.referral_upload_day || null) : null,
       budget: parseFloat(server.budget) || 0,
       assigned_pms: assignedPms,
       creators: creators.map(c => {
@@ -96,11 +121,18 @@ function createServer(req, res) {
     creator_ids = [], 
     logo_url, 
     website_url, 
+    allow_referrals = false,
+    referral_upload_day = null,
     notes 
   } = req.body;
 
   if (!name) {
     return res.status(400).json({ error: 'El nombre del servidor es obligatorio.' });
+  }
+
+  const refConfig = normalizeReferralSettings(allow_referrals, referral_upload_day);
+  if (refConfig.error) {
+    return res.status(400).json({ error: refConfig.error });
   }
 
   // Parse multiple PM IDs
@@ -116,8 +148,8 @@ function createServer(req, res) {
   const parsedBudget = parseFloat(budget) || 0;
 
   const result = db.prepare(`
-    INSERT INTO servers (name, game, status, contact_info, owner_user_id, pm_user_id, budget, logo_url, website_url, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO servers (name, game, status, contact_info, owner_user_id, pm_user_id, budget, logo_url, website_url, allow_referrals, referral_upload_day, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     name.trim(),
     game,
@@ -128,6 +160,8 @@ function createServer(req, res) {
     parsedBudget,
     logo_url || null,
     website_url || null,
+    refConfig.allow_referrals,
+    refConfig.referral_upload_day,
     notes || null
   );
 
@@ -182,9 +216,22 @@ function createServer(req, res) {
     }
   }
 
-  logAudit(req.user.id, 'SERVER_CREATED', 'servers', serverId, { name, game, pm_user_id, creator_ids }, req);
+  logAudit(req.user.id, 'SERVER_CREATED', 'servers', serverId, {
+    name, game, pm_user_id, creator_ids,
+    allow_referrals: Boolean(refConfig.allow_referrals),
+    referral_upload_day: refConfig.referral_upload_day
+  }, req);
 
-  return res.status(201).json({ id: serverId, name, game, status, pm_user_id, creator_ids });
+  return res.status(201).json({
+    id: serverId,
+    name,
+    game,
+    status,
+    pm_user_id,
+    creator_ids,
+    allow_referrals: Boolean(refConfig.allow_referrals),
+    referral_upload_day: refConfig.referral_upload_day
+  });
 }
 
 function updateServer(req, res) {
@@ -200,6 +247,8 @@ function updateServer(req, res) {
     budget, 
     logo_url, 
     website_url, 
+    allow_referrals,
+    referral_upload_day,
     notes 
   } = req.body;
 
@@ -256,6 +305,19 @@ function updateServer(req, res) {
 
   const parsedBudget = budget !== undefined ? parseFloat(budget) : existing.budget;
 
+  let nextAllowReferrals = existing.allow_referrals ? 1 : 0;
+  let nextReferralUploadDay = existing.referral_upload_day || null;
+  if (allow_referrals !== undefined || referral_upload_day !== undefined) {
+    const effAllow = allow_referrals !== undefined ? allow_referrals : Boolean(existing.allow_referrals);
+    const effDay = referral_upload_day !== undefined ? referral_upload_day : existing.referral_upload_day;
+    const refUpdate = normalizeReferralSettings(effAllow, effDay);
+    if (refUpdate.error) {
+      return res.status(400).json({ error: refUpdate.error });
+    }
+    nextAllowReferrals = refUpdate.allow_referrals;
+    nextReferralUploadDay = refUpdate.referral_upload_day;
+  }
+
   db.prepare(`
     UPDATE servers 
     SET name = COALESCE(?, name),
@@ -267,6 +329,8 @@ function updateServer(req, res) {
         budget = ?,
         logo_url = COALESCE(?, logo_url),
         website_url = COALESCE(?, website_url),
+        allow_referrals = ?,
+        referral_upload_day = ?,
         notes = COALESCE(?, notes),
         updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
@@ -280,6 +344,8 @@ function updateServer(req, res) {
     parsedBudget,
     logo_url || null,
     website_url || null,
+    nextAllowReferrals,
+    nextReferralUploadDay,
     notes || null,
     serverId
   );

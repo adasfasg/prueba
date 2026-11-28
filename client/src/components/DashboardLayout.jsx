@@ -271,9 +271,17 @@ export default function DashboardLayout({ children, activeTab, onTabChange }) {
 
             {/* User chip */}
             <div className="flex items-center gap-2 pl-3 border-l border-slate-800">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center font-bold text-xs text-slate-950">
-                {user.full_name.charAt(0)}
-              </div>
+              {user.creator_profile?.avatar_url ? (
+                <img
+                  src={user.creator_profile.avatar_url}
+                  alt={user.full_name}
+                  className="w-8 h-8 rounded-full object-cover border border-amber-500/40"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center font-bold text-xs text-slate-950">
+                  {user.full_name.charAt(0)}
+                </div>
+              )}
               <div className="hidden sm:block text-left">
                 <div className="text-xs font-semibold text-white leading-tight">{user.full_name}</div>
                 <div className="text-[10px] text-slate-400">{user.role}</div>

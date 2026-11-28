@@ -17,6 +17,7 @@ const notificationsRoutes = require('./routes/notifications.routes');
 const uploadRoutes = require('./routes/upload.routes');
 const financialsRoutes = require('./routes/financials.routes');
 const contractsRoutes = require('./routes/contracts.routes');
+const referralsRoutes = require('./routes/referrals.routes');
 
 const app = express();
 
@@ -56,6 +57,7 @@ app.use('/api/notifications', notificationsRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/financials', financialsRoutes);
 app.use('/api/contracts', contractsRoutes);
+app.use('/api/referrals', referralsRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -69,7 +71,6 @@ app.get('/api/health', (req, res) => {
 
 // Serve frontend build in production if present
 const clientDistPath = path.resolve(__dirname, '../../client/dist');
-let cachedIndexHtml = null;
 if (fs.existsSync(clientDistPath)) {
   app.use(express.static(clientDistPath));
   app.use((req, res, next) => {
@@ -77,10 +78,10 @@ if (fs.existsSync(clientDistPath)) {
     if (req.path.startsWith('/api')) {
       return res.status(404).json({ error: 'Endpoint API no encontrado.' });
     }
-    if (!cachedIndexHtml) {
-      cachedIndexHtml = fs.readFileSync(path.join(clientDistPath, 'index.html'), 'utf8');
+    if (req.path.startsWith('/assets/')) {
+      return res.status(404).end();
     }
-    res.type('html').send(cachedIndexHtml);
+    res.sendFile(path.join(clientDistPath, 'index.html'));
   });
 }
 

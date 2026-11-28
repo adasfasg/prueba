@@ -1079,19 +1079,19 @@ async function runTests() {
     assert(ev3Res.status === 400, 'RESTRICCIÓN TOPE EVIDENCIAS: Intento de entrega 3 rechazada con 400 Bad Request por límite alcanzado');
     assert(ev3Res.data.error.includes('Se ha alcanzado el límite máximo de 2'), 'MENSAJE LÍMITE DIRECTOS: Error informa claramente que se alcanzó el tope de directos');
 
-    // 17.11 Restricción de horas en campaña dedicada
+    // 17.11 Tope de horas pagables por entrega (no invalida ni rechaza el registro si transmite más)
     const hoursCampRes = await makeRequest('POST', '/api/campaigns', {
-      name: 'Horas Restringidas Test',
+      name: 'Horas Pagables Tope Test',
       server_id: budgetServerId,
       budget_internal: 0, // 0 para no requerir presupuesto
       target_evidences: 10,
       target_hours: 3.0,
-      objective: 'Campaña con límite estricto de 3.0 horas'
+      objective: 'Campaña con tope de 3.0 horas pagables por entrega'
     }, adminToken);
     const hoursCampId = hoursCampRes.data.id;
     await makeRequest('POST', `/api/campaigns/${hoursCampId}/creators`, { creator_id: 7 }, adminToken);
 
-    // Intento de entrega de 4 horas (240 min) > 3.0 horas límite -> 400 Bad Request
+    // Entrega de 4 horas (240 min) > 3.0 horas tope -> Se registra (201 Created) y se topa el pago a 3.0h
     const exceedHoursEvRes = await makeRequest('POST', '/api/evidences', {
       campaign_id: hoursCampId,
       type: 'stream',
@@ -1101,8 +1101,8 @@ async function runTests() {
       duration_minutes: 240,
       total_views: 500
     }, creatorToken);
-    assert(exceedHoursEvRes.status === 400, 'RESTRICCIÓN TOPE HORAS: Intento de entrega de 4.0h rechazada con 400 Bad Request por exceder cupo de 3.0h');
-    assert(exceedHoursEvRes.data.error.includes('excede el cupo de horas disponible'), 'MENSAJE LÍMITE HORAS: Error informa que la duración ingresada excede el cupo');
+    assert(exceedHoursEvRes.status === 201, 'TOPE HORAS PAGABLES: Entrega de 4.0h registrada exitosamente sin invalidar aunque tope sea 3.0h (201 Created)');
+    assert(exceedHoursEvRes.data.is_hours_capped === true && exceedHoursEvRes.data.payable_hours === 3, 'CÁLCULO TOPE HORAS: payable_hours topado exactamente a 3.0h');
 
     // ========================================================
     // 18. INFORME CONSOLIDADO DE GASTOS POR STREAMER, SERVIDORES Y PAGOS DE PMS (POR CORTES O FECHAS)
@@ -1668,6 +1668,558 @@ async function runTests() {
     // 23.6 Limpieza de la transacción de prueba para mantener balances
     const deletePmPayTxRes = await makeRequest('DELETE', `/api/financials/transactions/${payoutExecRes.data.transaction_id}`, null, adminToken);
     assert(deletePmPayTxRes.status === 200, 'ANULAR PAGO: Transacción de prueba anulada y eliminada correctamente');
+
+    console.log('\n--- 24. Perfil Público del Creador: Seguidores Editables, Foto de Perfil y Métricas Sincronizadas ---');
+
+    // 24.1 Obtener perfil actual del creador
+    const meBeforeRes = await makeRequest('GET', '/api/auth/me', null, creatorToken);
+    assert(meBeforeRes.status === 200 && meBeforeRes.data.user && meBeforeRes.data.user.creator_profile, 'CREATOR PROFILE: GET /api/auth/me incluye creator_profile');
+    const cpBefore = meBeforeRes.data.user.creator_profile;
+    assert(typeof cpBefore.avg_viewers === 'number' && typeof cpBefore.avg_duration_hours === 'number', 'MÉTRICAS PERFIL: avg_viewers y avg_duration_hours calculados numéricamente');
+
+    // 24.2 Subir foto de perfil vía POST /api/upload
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const uploadForm = new FormData();
+    uploadForm.append('image', new Blob([Buffer.from(pngBase64, 'base64')], { type: 'image/png' }), 'avatar-qa.png');
+    const uploadAvatarResp = await fetch(`http://localhost:${PORT}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: uploadForm
+    });
+    const uploadAvatarData = await uploadAvatarResp.json();
+    assert(uploadAvatarResp.status === 200 && uploadAvatarData.url && uploadAvatarData.url.startsWith('/uploads/'), 'UPLOAD AVATAR: Creador sube foto de perfil por /api/upload (200 OK)');
+
+    // Limpiar archivo temporal subido al finalizar
+    const uploadedAvatarDiskPath = path.join(__dirname, '..', uploadAvatarData.url);
+
+    // 24.3 Actualizar total_followers y avatar_url del creador
+    const updateCreatorSelfRes = await makeRequest('PUT', `/api/creators/${cpBefore.id}`, {
+      total_followers: '88.5K',
+      avatar_url: uploadAvatarData.url,
+      games: 'Metin2, Valorant'
+    }, creatorToken);
+    assert(updateCreatorSelfRes.status === 200, 'ACTUALIZAR PERFIL: Creador edita seguidores y foto de perfil (200 OK)');
+
+    const meAfterRes = await makeRequest('GET', '/api/auth/me', null, creatorToken);
+    assert(meAfterRes.data.user.creator_profile.total_followers === '88.5K', 'PERSISTENCIA SEGUIDORES: total_followers actualizado a 88.5K en /api/auth/me');
+    assert(meAfterRes.data.user.creator_profile.avatar_url === uploadAvatarData.url, 'PERSISTENCIA AVATAR: avatar_url actualizado en /api/auth/me');
+
+    const pubCreatorsAfterRes = await makeRequest('GET', '/api/public/creators');
+    const dragonPublic = pubCreatorsAfterRes.data.find(c => c.id === cpBefore.id);
+    assert(dragonPublic && dragonPublic.total_followers === '88.5K', 'CATÁLOGO PÚBLICO: total_followers reflejado en /api/public/creators');
+    assert(dragonPublic && dragonPublic.avatar_url === uploadAvatarData.url, 'CATÁLOGO PÚBLICO: avatar_url reflejado en /api/public/creators');
+    assert(dragonPublic && Array.isArray(dragonPublic.games) && dragonPublic.games.includes('Valorant'), 'CATÁLOGO PÚBLICO: games parseado correctamente desde string separado por comas');
+
+    // 24.4 Verificar actualización dinámica de Media Viewers y Duración Prom. al aprobar nueva entrega
+    const creatorMetricsBefore = await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken);
+    const prevValidatedCount = creatorMetricsBefore.data.summary.validated_deliveries_count;
+
+    const sec24CampsRes = await makeRequest('GET', '/api/campaigns', null, creatorToken);
+    const activeCreatorCamp = sec24CampsRes.data.find(c => c.status === 'active') || sec24CampsRes.data[0];
+    assert(activeCreatorCamp, 'CAMPAÑA CREADOR: Creador tiene campaña asignada para registrar entrega');
+
+    const newDeliveryRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: activeCreatorCamp.id,
+      type: 'stream',
+      platform: 'Twitch',
+      content_url: 'https://twitch.tv/videos/999888777',
+      activity_date: new Date().toISOString().split('T')[0],
+      duration_minutes: 300,
+      avg_viewers: 1500,
+      peak_viewers: 2100,
+      total_views: 5200,
+      creator_notes: 'Directo QA para validar actualización de media y duración'
+    }, creatorToken);
+    assert(newDeliveryRes.status === 201, 'NUEVA ENTREGA: Creador registra entrega de 5.0h y 1500 viewers (201 Created)');
+
+    // Antes de aprobar, las métricas validadas no cambian
+    const creatorMetricsPending = await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken);
+    assert(creatorMetricsPending.data.summary.validated_deliveries_count === prevValidatedCount, 'VALIDACIÓN: Entregas en revisión no alteran media validada');
+
+    // Super Admin aprueba la entrega
+    const approveDeliveryRes = await makeRequest('PUT', `/api/evidences/${newDeliveryRes.data.id}/review`, {
+      status: 'approved',
+      internal_notes: 'Aprobado para QA de métricas de perfil'
+    }, adminToken);
+    assert(approveDeliveryRes.status === 200, 'APROBACIÓN ENTREGA: Entrega aprobada correctamente (200 OK)');
+
+    const creatorMetricsAfter = await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken);
+    assert(creatorMetricsAfter.data.summary.validated_deliveries_count === prevValidatedCount + 1, 'SINCRONIZACIÓN ENTREGAS: Conteo de entregas validadas incrementado');
+    assert(creatorMetricsAfter.data.summary.avg_viewers > 0 && creatorMetricsAfter.data.summary.avg_duration_hours > 0, 'MEDIA Y DURACIÓN: avg_viewers y avg_duration_hours actualizados automáticamente tras aprobar entrega');
+
+    const meSyncedRes = await makeRequest('GET', '/api/auth/me', null, creatorToken);
+    assert(meSyncedRes.data.user.creator_profile.avg_viewers === creatorMetricsAfter.data.summary.avg_viewers, 'SYNC PERFIL: /api/auth/me refleja exactamente la Media Viewers actualizada');
+    assert(meSyncedRes.data.user.creator_profile.avg_duration_hours === creatorMetricsAfter.data.summary.avg_duration_hours, 'SYNC PERFIL: /api/auth/me refleja exactamente la Duración Prom. actualizada');
+
+    try { if (fs.existsSync(uploadedAvatarDiskPath)) fs.unlinkSync(uploadedAvatarDiskPath); } catch (e) {}
+
+    console.log('\n--- 25. Formulario Dinámico de Entregas por Tipo y Plataforma (TikTok, Twitch, Kick, YouTube y Video/Publicidad) ---');
+
+    const sec25CampCreate = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campaña QA Plataformas TikTok Kick Video',
+      server_id: 1,
+      status: 'active',
+      target_evidences: 10,
+      target_hours: 50,
+      budget_internal: 500,
+      pm_fee: 50,
+      creator_ids: [7]
+    }, adminToken);
+    const sec25Camp = { id: sec25CampCreate.data.id };
+    const avgBeforeVideo = (await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken)).data.summary.avg_viewers;
+    const durBeforeVideo = (await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken)).data.summary.avg_duration_hours;
+
+    // 25.1 Transmisión en vivo TikTok con likes, comentarios, compartidos, pico, media y visualizaciones
+    const tiktokLiveRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'stream',
+      platform: 'TikTok',
+      content_url: 'https://www.tiktok.com/@dragonslayer/live',
+      activity_date: '2026-11-28',
+      duration_minutes: 150,
+      total_views: 12400,
+      comments_count: 320,
+      likes_count: 8900,
+      peak_viewers: 650,
+      avg_viewers: 410,
+      shares_count: 145
+    }, creatorToken);
+    assert(tiktokLiveRes.status === 201, 'TIKTOK LIVE: Creador registra transmisión en vivo con métricas de TikTok (201 Created)');
+
+    // 25.2 Transmisión en vivo Kick con participantes de chat
+    const kickLiveRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'stream',
+      platform: 'Kick',
+      content_url: 'https://kick.com/dragonslayer/videos/555',
+      activity_date: '2026-11-28',
+      duration_minutes: 180,
+      total_views: 4300,
+      peak_viewers: 380,
+      avg_viewers: 250,
+      chat_participants: 94
+    }, creatorToken);
+    assert(kickLiveRes.status === 201, 'KICK LIVE: Creador registra transmisión en vivo con participantes de chat (201 Created)');
+
+    // 25.3 Video / Publicidad rechaza Twitch o Kick y solo acepta TikTok o YouTube
+    const invalidVideoRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'video',
+      platform: 'Twitch',
+      content_url: 'https://twitch.tv/videos/111',
+      activity_date: '2026-11-28'
+    }, creatorToken);
+    assert(invalidVideoRes.status === 400, 'VALIDACIÓN VIDEO/PUBLICIDAD: Rechaza plataforma Twitch cuando tipo es video (400 Bad Request)');
+
+    const invalidAdRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'post',
+      platform: 'Kick',
+      content_url: 'https://kick.com/dragonslayer/clip/222',
+      activity_date: '2026-11-28'
+    }, creatorToken);
+    assert(invalidAdRes.status === 400, 'VALIDACIÓN VIDEO/PUBLICIDAD: Rechaza plataforma Kick cuando tipo es publicidad (400 Bad Request)');
+
+    const tiktokVideoRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'video',
+      platform: 'TikTok',
+      content_url: 'https://www.tiktok.com/@dragonslayer/video/777888999',
+      activity_date: '2026-11-28'
+    }, creatorToken);
+    assert(tiktokVideoRes.status === 201, 'VIDEO TIKTOK: Registra video con fecha de publicación y link (201 Created)');
+
+    const youtubeAdRes = await makeRequest('POST', '/api/evidences', {
+      campaign_id: sec25Camp.id,
+      type: 'post',
+      platform: 'YouTube',
+      content_url: 'https://www.youtube.com/watch?v=qaAd123',
+      activity_date: '2026-11-28'
+    }, creatorToken);
+    assert(youtubeAdRes.status === 201, 'PUBLICIDAD YOUTUBE: Registra publicidad con fecha de publicación y link (201 Created)');
+
+    // Verificar persistencia de las nuevas métricas
+    const sec25Evs = (await makeRequest('GET', '/api/evidences', null, adminToken)).data;
+    const savedTikTok = sec25Evs.find(e => e.id === tiktokLiveRes.data.id);
+    const savedKick = sec25Evs.find(e => e.id === kickLiveRes.data.id);
+    assert(
+      savedTikTok &&
+      savedTikTok.likes_count === 8900 &&
+      savedTikTok.comments_count === 320 &&
+      savedTikTok.shares_count === 145 &&
+      savedTikTok.peak_viewers === 650 &&
+      savedTikTok.avg_viewers === 410 &&
+      savedTikTok.total_views === 12400,
+      'PERSISTENCIA TIKTOK: Likes, comentarios, compartidos, pico, media y visualizaciones guardados'
+    );
+    assert(savedKick && savedKick.chat_participants === 94, 'PERSISTENCIA CHAT: Participantes de chat guardados para Kick/Twitch/YouTube');
+
+    // Aprobar video de TikTok y verificar que NO diluye Media Viewers ni Duración Prom. de streams
+    await makeRequest('PUT', `/api/evidences/${tiktokVideoRes.data.id}/review`, { status: 'approved' }, adminToken);
+    const metricsAfterVideo = (await makeRequest('GET', '/api/metrics/dashboard', null, creatorToken)).data.summary;
+    assert(metricsAfterVideo.avg_viewers === avgBeforeVideo, 'INTEGRIDAD MEDIA VIEWERS: Video aprobado sin viewers no diluye promedio de streams');
+    assert(metricsAfterVideo.avg_duration_hours === durBeforeVideo, 'INTEGRIDAD DURACIÓN PROM: Video aprobado con 0 min no diluye duración promedio de streams');
+
+    console.log('\n--- 26. Límite Máximo de Horas Pagables por Entrega y Multiplicador Final (Horas × Entregas × Streamers) ---');
+
+    // Campaña con tope 2h pagables/entrega, 2 entregas/streamer y 2 streamers (DragonSlayer=7, Valquiria=8) => 2 * 2 * 2 = 8h totales pagables
+    const capCampRes = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campaña QA Tope 2h por Entrega',
+      server_id: 1,
+      status: 'active',
+      target_evidences: 2,
+      target_hours: 2.0,
+      budget_internal: 1000,
+      pm_fee: 100,
+      creator_ids: [7, 8]
+    }, adminToken);
+    assert(capCampRes.status === 201, 'CREACIÓN CAMPAÑA TOPE HORAS: Campaña creada con 2h/entrega, 2 entregas y 2 streamers (201)');
+    const capCampId = capCampRes.data.id;
+
+    const capCampDetail = (await makeRequest('GET', '/api/campaigns', null, adminToken)).data.find(c => c.id === capCampId);
+    assert(capCampDetail && capCampDetail.total_target_hours === 8, 'MULTIPLICADOR TOTAL HORAS PAGABLES: 2h × 2 entregas × 2 streamers = 8h totales pagables');
+
+    // Obtener tarifa actual de DragonSlayer para verificar cálculo exacto de suggested_payout
+    const dragonCreatorInfo = (await makeRequest('GET', '/api/creators', null, adminToken)).data.find(c => c.user_id === 7);
+    const dragonHourly = parseFloat(dragonCreatorInfo.hourly_rate_internal) || 0;
+    const dragonFixed = parseFloat(dragonCreatorInfo.fixed_rate_internal) || 0;
+    const expectedCappedPayout = parseFloat(((2 * dragonHourly) + dragonFixed).toFixed(2));
+
+    // DragonSlayer registra 2 directos de 3 horas (180 min) cada uno cuando el tope es 2 horas (120 min)
+    for (let i = 1; i <= 2; i++) {
+      const evOver = await makeRequest('POST', '/api/evidences', {
+        campaign_id: capCampId,
+        type: 'stream',
+        platform: 'Twitch',
+        content_url: `https://twitch.tv/dragonslayer/cap-test-${i}`,
+        activity_date: '2026-11-28',
+        duration_minutes: 180,
+        avg_viewers: 300,
+        peak_viewers: 450,
+        total_views: 2000
+      }, creatorToken);
+      assert(evOver.status === 201, `ENTREGA EXCEDIDA ${i}: Directo de 3.0h registrado sin bloqueo con tope de 2.0h (201)`);
+      await makeRequest('PUT', `/api/evidences/${evOver.data.id}/review`, { status: 'approved' }, adminToken);
+    }
+
+    // Valquiria (8) también registra sus 2 directos (uno de 2.5h = 150 min y otro de 2.0h = 120 min)
+    const valqCapToken = (await doFullLogin('valquiria', 'PMForgeX2026!Creator')).data.token;
+    for (const mins of [150, 120]) {
+      const evValq = await makeRequest('POST', '/api/evidences', {
+        campaign_id: capCampId,
+        type: 'stream',
+        platform: 'Twitch',
+        content_url: `https://twitch.tv/valquiria/cap-test-${mins}`,
+        activity_date: '2026-11-28',
+        duration_minutes: mins,
+        avg_viewers: 250,
+        peak_viewers: 350,
+        total_views: 1500
+      }, valqCapToken);
+      assert(evValq.status === 201, `ENTREGA VALQUIRIA (${mins}m): Registrada correctamente (201)`);
+      await makeRequest('PUT', `/api/evidences/${evValq.data.id}/review`, { status: 'approved' }, adminToken);
+    }
+
+    // Verificar cálculo de suggested_payout en /api/evidences para DragonSlayer (debe usar 2h y no 3h)
+    const capEvidences = (await makeRequest('GET', `/api/evidences?campaign_id=${capCampId}`, null, adminToken)).data;
+    const dragonCapEv = capEvidences.find(e => e.creator_id === 7);
+    assert(dragonCapEv && dragonCapEv.duration_minutes === 180 && dragonCapEv.payable_minutes === 120 && dragonCapEv.is_hours_capped === true, 'TOPE INDIVIDUAL ENTREGA: Registra 180m reales pero marca 120m (2h) pagables');
+    assert(dragonCapEv.suggested_payout === expectedCappedPayout, `PAGO TOPADO A 2H: suggested_payout (${dragonCapEv.suggested_payout}) coincide con cálculo sobre 2h (${expectedCappedPayout})`);
+
+    // Verificar totales consolidados de la campaña:
+    // Reales = 180+180+150+120 = 630m = 10.5h; Pagables = 120+120+120+120 = 480m = 8.0h (2h × 2 entregas × 2 streamers)
+    const capCampAfter = (await makeRequest('GET', '/api/campaigns', null, adminToken)).data.find(c => c.id === capCampId);
+    assert(capCampAfter.actual_hours === 10.5, 'HORAS REALES PRESERVADAS: actual_hours conserva las 10.5h realmente transmitidas');
+    assert(capCampAfter.payable_hours === 8, 'TOTAL HORAS PAGABLES FINAL: payable_hours suma 8.0h (2h pagables × 2 entregas × 2 streamers)');
+
+    console.log('\n--- 27. Proyección y Presupuesto de Campaña Recién Creada ---');
+
+    const projCampRes = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campaña Recién Creada Proyección QA',
+      server_id: 1,
+      status: 'active',
+      target_evidences: 3,
+      target_hours: 2.0,
+      budget_internal: 1500.00,
+      pm_fee: 120.00,
+      creator_ids: [7, 8],
+      pm_ids: [5]
+    }, adminToken);
+    assert(projCampRes.status === 201, 'CAMPAÑA RECIÉN CREADA: Creada con 2h/entrega, 3 entregas/streamer, 2 streamers y $120 PM (201)');
+    const projCampId = projCampRes.data.id;
+
+    // Consultar /api/campaigns como Super Admin -> incluye budget_projection
+    const adminProjCamp = (await makeRequest('GET', '/api/campaigns', null, adminToken)).data.find(c => c.id === projCampId);
+    assert(adminProjCamp && adminProjCamp.budget_projection, 'PROYECCIÓN EN CAMPAÑA: Super Admin recibe budget_projection calculado');
+    assert(adminProjCamp.budget_projection.total_projected_hours === 12, 'HORAS PROYECTADAS: 2h × 3 entregas × 2 streamers = 12h proyectadas');
+    assert(adminProjCamp.budget_projection.pm_cost === 120, 'COSTO PM PROYECTADO: pm_cost es exactamente $120.00');
+
+    const expectedStreamersCost = Number(
+      adminProjCamp.creators.reduce((sum, cr) => {
+        const hRate = parseFloat(cr.hourly_rate_internal) || 0;
+        const fRate = parseFloat(cr.fixed_rate_internal) || 0;
+        return sum + (6 * hRate) + (3 * fRate);
+      }, 0).toFixed(2)
+    );
+    assert(adminProjCamp.budget_projection.total_streamers_cost === expectedStreamersCost, `COSTO STREAMERS PROYECTADO: ${adminProjCamp.budget_projection.total_streamers_cost} coincide con 6h/streamer × tarifa + fijos`);
+    assert(adminProjCamp.budget_projection.total_projected_cost === Number((expectedStreamersCost + 120).toFixed(2)), 'COSTO TOTAL FINAL: Costo streamers + Honorarios PM');
+
+    // RBAC / Secrecía: Creator y Server Owner NO deben ver budget_projection ni hourly_rate_internal
+    const creatorProjCamp = (await makeRequest('GET', '/api/campaigns', null, creatorToken)).data.find(c => c.id === projCampId);
+    assert(creatorProjCamp && !creatorProjCamp.budget_projection, 'SECRECÍA RBAC: Creador NO recibe budget_projection interno');
+    assert(creatorProjCamp.creators.every(cr => cr.hourly_rate_internal === undefined), 'SECRECÍA RBAC: Creador NO recibe tarifas por hora internas');
+
+    const ownerProjCamp = (await makeRequest('GET', '/api/campaigns', null, ownerToken)).data.find(c => c.id === projCampId);
+    assert(ownerProjCamp && !ownerProjCamp.budget_projection, 'SECRECÍA RBAC: Dueño de servidor NO recibe budget_projection interno');
+
+    // Consultar /api/financials/expense-report -> incluye campaign_projections con estado "Recién creada"
+    const cutoffReportRes = await makeRequest('GET', '/api/financials/expense-report', null, adminToken);
+    assert(cutoffReportRes.status === 200 && Array.isArray(cutoffReportRes.data.campaign_projections), 'CORTES & GASTOS: Retorna campaign_projections para proyección de campañas');
+    const newlyCreatedProj = cutoffReportRes.data.campaign_projections.find(p => p.campaign_id === projCampId);
+    assert(newlyCreatedProj && newlyCreatedProj.is_newly_created === true && newlyCreatedProj.status_badge === 'Recién creada', 'ESTADO RECIÉN CREADA: Campaña sin entregas marcada como "Recién creada"');
+    assert(newlyCreatedProj.total_projected_hours === 12 && newlyCreatedProj.total_projected_cost === Number((expectedStreamersCost + 120).toFixed(2)), 'DESGLOSE PRESUPUESTO: Cortes & Gastos expone horas y costo total proyectado exacto');
+
+    // Guardar proyección personalizada con tarifas por streamer y honorario PM en %
+    const saveProjPayload = {
+      max_hours_per_delivery: 2,
+      deliveries_per_streamer: 4,
+      use_custom_simulation: false,
+      streamer_rates: { '7': 10, '8': 20 },
+      pm_mode: 'percent',
+      pm_value: 10,
+      notes: 'Tarifas acordadas para apertura QA'
+    };
+    const saveProjRes = await makeRequest('PUT', `/api/financials/campaign-projection/${projCampId}`, saveProjPayload, adminToken);
+    assert(saveProjRes.status === 200 && saveProjRes.data.saved_projection, 'GUARDAR PROYECCIÓN: PUT /api/financials/campaign-projection/:id guarda proyección (200 OK)');
+    // 2h * 4 entregas = 8h/streamer => (8*10 + 3/4? fixed_rate_internal of Dragon/Valquiria): verify exact total_projected_hours = 16h and pm_mode = 'percent'
+    assert(saveProjRes.data.budget_projection.total_projected_hours === 16, 'PROYECCIÓN GUARDADA HORAS: 2h × 4 entregas × 2 streamers = 16h guardadas');
+    assert(saveProjRes.data.saved_projection.pm_mode === 'percent' && saveProjRes.data.saved_projection.pm_value === 10, 'PROYECCIÓN GUARDADA PM: Modo porcentaje (10%) persistido en BD');
+    assert(saveProjRes.data.saved_projection.notes === 'Tarifas acordadas para apertura QA', 'PROYECCIÓN GUARDADA NOTAS: Notas persistidas en BD');
+
+    // Verificar que al recargar /api/campaigns y /api/financials/expense-report devuelve la proyección guardada
+    const reloadedCamp = (await makeRequest('GET', '/api/campaigns', null, adminToken)).data.find(c => c.id === projCampId);
+    assert(reloadedCamp.saved_projection && reloadedCamp.saved_projection.streamer_rates['7'] === 10 && reloadedCamp.saved_projection.streamer_rates['8'] === 20, 'PERSISTENCIA EN CAMPAÑAS: Tarifas guardadas de cada streamer se cargan al revisar');
+    assert(reloadedCamp.budget_projection.total_projected_hours === 16, 'PERSISTENCIA CÁLCULO CAMPAÑA: budget_projection usa los valores guardados');
+
+    const reloadedReport = await makeRequest('GET', '/api/financials/expense-report', null, adminToken);
+    const reloadedReportProj = reloadedReport.data.campaign_projections.find(p => p.campaign_id === projCampId);
+    assert(reloadedReportProj && reloadedReportProj.saved_projection && reloadedReportProj.total_projected_hours === 16, 'PERSISTENCIA EN CORTES & GASTOS: Proyección guardada aparece al recargar Cortes & Gastos');
+
+    // RBAC: Creador y PM no pueden guardar proyecciones
+    const creatorSaveProj = await makeRequest('PUT', `/api/financials/campaign-projection/${projCampId}`, saveProjPayload, creatorToken);
+    assert(creatorSaveProj.status === 403, 'RBAC PROYECCIÓN: Creador bloqueado al intentar guardar proyección (403)');
+    const pmSaveProj = await makeRequest('PUT', `/api/financials/campaign-projection/${projCampId}`, saveProjPayload, pmToken);
+    assert(pmSaveProj.status === 403, 'RBAC PROYECCIÓN: PM bloqueado al intentar guardar proyección (403)');
+
+    // Restablecer proyección a valores base de campaña
+    const resetProjRes = await makeRequest('DELETE', `/api/financials/campaign-projection/${projCampId}`, null, adminToken);
+    assert(resetProjRes.status === 200, 'RESTABLECER PROYECCIÓN: DELETE /api/financials/campaign-projection/:id restablece a valores base (200)');
+    const afterResetCamp = (await makeRequest('GET', '/api/campaigns', null, adminToken)).data.find(c => c.id === projCampId);
+    assert(!afterResetCamp.saved_projection && afterResetCamp.budget_projection.total_projected_hours === 12, 'PERSISTENCIA RESET: Vuelve a valores originales de campaña (12h)');
+
+    console.log('\n--- 28. Informes & Analytics: Ejecución Real, Pendiente y Proyección de Presupuesto ---');
+
+    const reportsBudgetRes = await makeRequest('GET', '/api/metrics/reports', null, adminToken);
+    assert(reportsBudgetRes.status === 200 && reportsBudgetRes.data.summary, 'GET /api/metrics/reports responde 200 OK');
+    const rSum = reportsBudgetRes.data.summary;
+    assert(typeof rSum.total_budget_spent === 'number', 'RESUMEN PRESUPUESTO: Incluye total_budget_spent numérico');
+    assert(typeof rSum.total_budget_pending === 'number', 'RESUMEN PRESUPUESTO: Incluye total_budget_pending numérico');
+    assert(typeof rSum.total_budget_projected === 'number', 'RESUMEN PRESUPUESTO: Incluye total_budget_projected numérico');
+    assert(typeof rSum.total_budget_remaining === 'number', 'RESUMEN PRESUPUESTO: Incluye total_budget_remaining numérico');
+    assert(rSum.total_budget_projected >= rSum.total_budget_spent, 'COHERENCIA PROYECCIÓN: total_budget_projected >= total_budget_spent');
+
+    const reportProjCamp = reportsBudgetRes.data.campaigns.find(c => c.id === projCampId);
+    assert(reportProjCamp && Number.isInteger(reportProjCamp.server_id), 'CAMPAÑA EN INFORMES: Incluye server_id numérico para filtrado por servidor');
+    assert(reportProjCamp && reportProjCamp.projected_total_cost === Number((expectedStreamersCost + 120).toFixed(2)), 'CAMPAÑA EN INFORMES: projected_total_cost coincide con cálculo de entregas y PM');
+    assert(reportProjCamp.total_spent === 0 && reportProjCamp.remaining_budget === 1500, 'CAMPAÑA SIN PAGOS: total_spent=0 y remaining_budget=1500');
+
+    // Filtros por servidor y estado de campaña en GET /api/metrics/reports
+    const byServerRes = await makeRequest('GET', `/api/metrics/reports?serverId=${reportProjCamp.server_id}`, null, adminToken);
+    assert(
+      byServerRes.status === 200 &&
+      byServerRes.data.campaigns.length > 0 &&
+      byServerRes.data.campaigns.every(c => c.server_id === reportProjCamp.server_id),
+      'FILTRO SERVIDOR INFORMES: ?serverId= devuelve únicamente campañas del servidor seleccionado'
+    );
+
+    const byStatusActiveRes = await makeRequest('GET', `/api/metrics/reports?serverId=${reportProjCamp.server_id}&campaignStatus=active`, null, adminToken);
+    assert(
+      byStatusActiveRes.status === 200 &&
+      byStatusActiveRes.data.campaigns.every(c => c.server_id === reportProjCamp.server_id && c.status === 'active'),
+      'FILTRO ESTADO INFORMES: ?campaignStatus=active filtra campañas activas del servidor'
+    );
+
+    const byStatusCancelledRes = await makeRequest('GET', '/api/metrics/reports?campaignStatus=cancelled', null, adminToken);
+    assert(
+      byStatusCancelledRes.status === 200 &&
+      byStatusCancelledRes.data.campaigns.every(c => c.status === 'cancelled'),
+      'FILTRO ESTADO CANCELADA: ?campaignStatus=cancelled devuelve solo campañas canceladas'
+    );
+
+    // Verificar que al existir pagos y entregas aprobadas en otra campaña (ej. capCampId), se reflejan en total_spent / total_pending
+    const reportCapCamp = reportsBudgetRes.data.campaigns.find(c => c.id === capCampId);
+    assert(reportCapCamp && reportCapCamp.total_pending > 0, 'ENTREGAS APROBADAS PENDIENTES: total_pending calcula costo de entregas aprobadas sin pagar + PM fee');
+
+    // Validación de edición de contraseña corta en PUT /api/users/:id
+    const shortPwdRes = await makeRequest('PUT', `/api/users/${samplePm.id}`, { password: '123' }, adminToken);
+    assert(shortPwdRes.status === 400, 'VALIDACIÓN EDITAR USUARIO: Rechaza contraseña nueva menor a 6 caracteres (400)');
+
+    console.log('\n--- 29. Módulo de Gestión de Referidos (Servidor + Carga Streamer + Verificación) ---');
+
+    // 29.1 Validación condicional: si allow_referrals = true sin día configurado debe fallar con 400
+    const badRefSrvRes = await makeRequest('POST', '/api/servers', {
+      name: 'RefMissingDayServer',
+      game: 'Metin2',
+      allow_referrals: true
+    }, adminToken);
+    assert(badRefSrvRes.status === 400, 'VALIDACIÓN REFERIDOS SERVIDOR: Exige día programado cuando allow_referrals=true (400)');
+
+    // 29.2 Crear servidor CON referidos habilitados y día programado
+    const refEnabledSrvRes = await makeRequest('POST', '/api/servers', {
+      name: 'ServerConReferidos',
+      game: 'Metin2',
+      pm_ids: [samplePm.id],
+      allow_referrals: true,
+      referral_upload_day: 'Todos los lunes'
+    }, adminToken);
+    assert(
+      refEnabledSrvRes.status === 201 &&
+      refEnabledSrvRes.data.allow_referrals === true &&
+      refEnabledSrvRes.data.referral_upload_day === 'Todos los lunes',
+      'SERVIDOR CON REFERIDOS: Creado correctamente con día programado "Todos los lunes" (201)'
+    );
+    const refSrvId = refEnabledSrvRes.data.id;
+
+    // 29.3 Crear servidor SIN referidos habilitados
+    const refDisabledSrvRes = await makeRequest('POST', '/api/servers', {
+      name: 'ServerSinReferidos',
+      game: 'Metin2',
+      pm_ids: [samplePm.id],
+      allow_referrals: false,
+      referral_upload_day: 'Todos los viernes'
+    }, adminToken);
+    assert(
+      refDisabledSrvRes.status === 201 &&
+      refDisabledSrvRes.data.allow_referrals === false &&
+      refDisabledSrvRes.data.referral_upload_day === null,
+      'SERVIDOR SIN REFERIDOS: Deshabilitado y limpia día programado en BD (201)'
+    );
+    const noRefSrvId = refDisabledSrvRes.data.id;
+
+    // 29.4 Campañas vinculadas heredan estado de referidos del servidor
+    const campWithRefRes = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campana Referidos Activa',
+      server_id: refSrvId,
+      pm_ids: [samplePm.id],
+      creator_ids: [sampleCreator.id],
+      budget_internal: 500
+    }, adminToken);
+    const campNoRefRes = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campana Sin Referidos',
+      server_id: noRefSrvId,
+      pm_ids: [samplePm.id],
+      creator_ids: [sampleCreator.id],
+      budget_internal: 400
+    }, adminToken);
+    assert(campWithRefRes.status === 201 && campNoRefRes.status === 201, 'CAMPAÑAS REFERIDOS: Campañas creadas para servidor con y sin referidos');
+
+    const creatorCampsList = (await makeRequest('GET', '/api/campaigns', null, creatorToken)).data;
+    const creatorRefCamp = creatorCampsList.find(c => c.id === campWithRefRes.data.id);
+    const creatorNoRefCamp = creatorCampsList.find(c => c.id === campNoRefRes.data.id);
+    assert(
+      creatorRefCamp && creatorRefCamp.server_allow_referrals === true && creatorRefCamp.server_referral_upload_day === 'Todos los lunes',
+      'VISTA STREAMER CAMPAÑA: Expone server_allow_referrals=true y día programado para campañas habilitadas'
+    );
+    assert(
+      creatorNoRefCamp && creatorNoRefCamp.server_allow_referrals === false && creatorNoRefCamp.server_referral_upload_day === null,
+      'OCULTAMIENTO CAMPAÑA SIN REFERIDOS: server_allow_referrals=false en servidor deshabilitado'
+    );
+
+    // 29.5 Subir archivo/captura de respaldo con /api/upload/document
+    const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const boundary = '----PMForgeXRefBoundary' + Date.now();
+    const multipartBody = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="referidos_test.png"\r\nContent-Type: image/png\r\n\r\n`),
+      Buffer.from(tinyPngB64, 'base64'),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+    const uploadDocRes = await new Promise((resolve, reject) => {
+      const http = require('http');
+      const req = http.request({
+        hostname: 'localhost',
+        port: 5055,
+        path: '/api/upload/document',
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creatorToken}`,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': multipartBody.length
+        }
+      }, res => {
+        let d = '';
+        res.on('data', ch => d += ch);
+        res.on('end', () => {
+          try { resolve({ status: res.statusCode, data: JSON.parse(d) }); } catch (e) { resolve({ status: res.statusCode, data: d }); }
+        });
+      });
+      req.on('error', reject);
+      req.write(multipartBody);
+      req.end();
+    });
+    assert(uploadDocRes.status === 200 && uploadDocRes.data.url && uploadDocRes.data.url.startsWith('/uploads/referral-'), 'UPLOAD RESPALDO REFERIDOS: POST /api/upload/document sube captura/archivo (200 OK)');
+
+    // 29.6 Bloqueo al intentar enviar referidos en campaña sin referidos habilitados
+    const blockedRefSubmit = await makeRequest('POST', '/api/referrals', {
+      campaign_id: creatorNoRefCamp.id,
+      referral_code: 'STREAMER2026',
+      referrals_count: 15,
+      evidence_url: uploadDocRes.data.url
+    }, creatorToken);
+    assert(blockedRefSubmit.status === 400, 'BLOQUEO SERVIDOR SIN REFERIDOS: Rechaza carga si servidor tiene allow_referrals=false (400)');
+
+    // 29.7 Streamer envía reporte de referidos en campaña habilitada -> estado Subido ('uploaded')
+    const validRefSubmit = await makeRequest('POST', '/api/referrals', {
+      campaign_id: creatorRefCamp.id,
+      referral_code: 'STREAMER2026',
+      referrals_count: 15,
+      evidence_url: uploadDocRes.data.url,
+      evidence_filename: 'referidos_test.png',
+      notes: 'Corte de los lunes'
+    }, creatorToken);
+    assert(
+      validRefSubmit.status === 201 &&
+      validRefSubmit.data.status === 'uploaded' &&
+      validRefSubmit.data.referrals_count === 15 &&
+      validRefSubmit.data.referral_code === 'STREAMER2026',
+      'ENVÍO REFERIDOS STREAMER: Crea reporte en estado "uploaded" (Subido) con código y cantidad exacta (201)'
+    );
+    const refReportId = validRefSubmit.data.id;
+
+    // 29.8 RBAC: Creador no puede auto-verificarse
+    const creatorSelfVerify = await makeRequest('PUT', `/api/referrals/${refReportId}/verify`, { action: 'verify' }, creatorToken);
+    assert(creatorSelfVerify.status === 403, 'RBAC REFERIDOS: Streamer no puede verificar su propio reporte (403)');
+
+    // 29.9 PM verifica reporte -> transición a Verificado ('verified')
+    const pmVerifyRes = await makeRequest('PUT', `/api/referrals/${refReportId}/verify`, { action: 'verify', review_notes: 'Registros validados en panel' }, pmToken);
+    assert(pmVerifyRes.status === 200 && pmVerifyRes.data.status === 'verified', 'VERIFICACIÓN REFERIDOS PM: Estado pasa a "verified" (Verificado) (200)');
+
+    // 29.10 Ranking de referidos por servidor y streamer para Admin
+    const rankingRes = await makeRequest('GET', `/api/referrals/ranking?serverId=${refSrvId}&status=verified_only`, null, adminToken);
+    assert(
+      rankingRes.status === 200 &&
+      rankingRes.data.summary.verified_referrals === 15 &&
+      rankingRes.data.by_server.length === 1 &&
+      rankingRes.data.by_server[0].rank === 1 &&
+      rankingRes.data.by_server[0].server_id === refSrvId &&
+      rankingRes.data.by_streamer.length === 1 &&
+      rankingRes.data.by_streamer[0].rank === 1 &&
+      rankingRes.data.by_streamer[0].total_referrals === 15 &&
+      rankingRes.data.by_server_and_streamer.length === 1,
+      'RANKING REFERIDOS ADMIN: Devuelve ranking exacto por servidor, streamer y matriz cruzada (200)'
+    );
+
+    const creatorRankingBlock = await makeRequest('GET', '/api/referrals/ranking', null, creatorToken);
+    assert(creatorRankingBlock.status === 403, 'RBAC RANKING REFERIDOS: Streamer no puede acceder al ranking administrativo (403)');
 
   } catch (err) {
     console.error('Error durante ejecución de pruebas:', err);

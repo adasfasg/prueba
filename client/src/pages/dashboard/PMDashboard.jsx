@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import DashboardLayout from '../../components/DashboardLayout';
 import GroupedCampaignsView from '../../components/GroupedCampaignsView';
 import MultiSelectDropdown from '../../components/MultiSelectDropdown';
+import ReferralReportsReviewPanel from '../../components/ReferralReportsReviewPanel';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Server, Target, FileCheck, Users, CheckCircle2, XCircle, 
@@ -15,6 +16,7 @@ export default function PMDashboard() {
   const [servers, setServers] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [evidences, setEvidences] = useState([]);
+  const [referralReports, setReferralReports] = useState([]);
   const [creators, setCreators] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -67,12 +69,13 @@ export default function PMDashboard() {
     setLoading(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [mRes, sRes, cRes, eRes, crRes] = await Promise.all([
+      const [mRes, sRes, cRes, eRes, crRes, refRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/servers', { headers }),
         fetch('/api/campaigns', { headers }),
         fetch('/api/evidences', { headers }),
-        fetch('/api/creators', { headers })
+        fetch('/api/creators', { headers }),
+        fetch('/api/referrals', { headers })
       ]);
 
       if (mRes.ok) setMetrics(await mRes.json());
@@ -80,6 +83,7 @@ export default function PMDashboard() {
       if (cRes.ok) setCampaigns(await cRes.json());
       if (eRes.ok) setEvidences(await eRes.json());
       if (crRes.ok) setCreators(await crRes.json());
+      if (refRes && refRes.ok) setReferralReports(await refRes.json());
     } catch (err) {
       console.error(err);
     } finally {
@@ -446,24 +450,63 @@ export default function PMDashboard() {
                     </div>
 
                     {/* Metrics snapshot */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs">
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Duración</span>
-                        <div className="font-bold text-white mt-0.5">{ev.duration_minutes} minutos ({(ev.duration_minutes / 60).toFixed(1)}h)</div>
+                    {ev.type === 'video' || ev.type === 'post' ? (
+                      <div className="p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs flex items-center justify-between">
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">Tipo de Contenido</span>
+                          <div className="font-bold text-amber-400 mt-0.5">{ev.type === 'post' ? 'Publicidad / Publicación' : 'Video Publicado'}</div>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">Fecha de Publicación</span>
+                          <div className="font-bold text-white mt-0.5">{ev.activity_date}</div>
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Espectadores Media</span>
-                        <div className="font-bold text-white mt-0.5">{ev.avg_viewers} viewers</div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">Duración</span>
+                          <div className="font-bold text-white mt-0.5">{ev.duration_minutes} minutos ({(ev.duration_minutes / 60).toFixed(1)}h)</div>
+                          {ev.is_hours_capped && (
+                            <div className="text-[10px] font-semibold text-amber-400 mt-0.5">
+                              Pagable: {ev.payable_hours}h (tope {ev.max_hours_per_delivery}h)
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">{ev.platform === 'TikTok' ? 'Media de Espectadores' : 'Promedio de Espectadores'}</span>
+                          <div className="font-bold text-white mt-0.5">{ev.avg_viewers} viewers</div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">{ev.platform === 'TikTok' ? 'Pico de Espectadores' : 'Max de Espectadores'}</span>
+                          <div className="font-bold text-orange-400 mt-0.5">{ev.peak_viewers} viewers</div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase font-bold">Total Visualizaciones</span>
+                          <div className="font-bold text-emerald-400 mt-0.5">{ev.total_views}</div>
+                        </div>
+                        {ev.platform === 'TikTok' ? (
+                          <>
+                            <div>
+                              <span className="text-[10px] text-slate-400 uppercase font-bold">Likes</span>
+                              <div className="font-bold text-pink-400 mt-0.5">{ev.likes_count || 0}</div>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-400 uppercase font-bold">Comentarios</span>
+                              <div className="font-bold text-sky-400 mt-0.5">{ev.comments_count || 0}</div>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-400 uppercase font-bold">Compartidos</span>
+                              <div className="font-bold text-amber-400 mt-0.5">{ev.shares_count || 0}</div>
+                            </div>
+                          </>
+                        ) : (
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">Participantes de Chat</span>
+                            <div className="font-bold text-sky-400 mt-0.5">{ev.chat_participants || 0}</div>
+                          </div>
+                        )}
                       </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Pico Máximo</span>
-                        <div className="font-bold text-orange-400 mt-0.5">{ev.peak_viewers} viewers</div>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">Vistas Totales</span>
-                        <div className="font-bold text-emerald-400 mt-0.5">{ev.total_views}</div>
-                      </div>
-                    </div>
+                    )}
 
                     {/* Content URL & comments */}
                     <div className="space-y-2 text-xs">
@@ -574,6 +617,12 @@ export default function PMDashboard() {
             </div>
           )}
 
+          <ReferralReportsReviewPanel
+            reports={referralReports}
+            token={token}
+            onRefresh={fetchData}
+            onPreviewImage={setImageModalUrl}
+          />
         </div>
       )}
 
@@ -905,7 +954,7 @@ export default function PMDashboard() {
                     <span className="text-[10px] text-slate-500">Meta que debe entregar CADA streamer (0 = sin límite)</span>
                   </div>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Horas Directo Objetivo / Límite</label>
+                    <label className="block text-slate-300 font-bold mb-1">Horas Pagables Máx. por Directo</label>
                     <input
                       type="number"
                       step="0.5"
@@ -915,20 +964,41 @@ export default function PMDashboard() {
                       placeholder="0 = Sin límite"
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-slate-500">Tope máx de horas (0 = sin límite)</span>
+                    <span className="text-[10px] text-slate-500">Tope máx. pagable por entrega (0 = sin límite)</span>
                   </div>
                 </div>
 
-                {/* Multiplicador y cálculo de Directos Totales */}
-                {parseInt(newCampaign.target_evidences, 10) > 0 && (
-                  <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 flex items-center justify-between">
-                    <span>🎯 Total de Directos de la Campaña:</span>
-                    <span className="font-semibold text-white">
-                      {parseInt(newCampaign.target_evidences, 10)} directos/streamer × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
-                      <span className="text-amber-400 font-bold text-sm">
-                        {parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)} directos totales
-                      </span>
-                    </span>
+                {/* Multiplicador y cálculo de Directos y Horas Pagables Totales */}
+                {(parseInt(newCampaign.target_evidences, 10) > 0 || parseFloat(newCampaign.target_hours) > 0) && (
+                  <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 space-y-1.5">
+                    {parseInt(newCampaign.target_evidences, 10) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>🎯 Total de Directos de la Campaña:</span>
+                        <span className="font-semibold text-white">
+                          {parseInt(newCampaign.target_evidences, 10)} directos × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
+                          <span className="text-amber-400 font-bold">
+                            {parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)} directos totales
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {parseFloat(newCampaign.target_hours) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>⏱️ Total Horas Pagables:</span>
+                        {parseInt(newCampaign.target_evidences, 10) > 0 ? (
+                          <span className="font-semibold text-white">
+                            {parseFloat(newCampaign.target_hours)}h × {parseInt(newCampaign.target_evidences, 10)} entregas × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
+                            <span className="text-emerald-400 font-bold">
+                              {(parseFloat(newCampaign.target_hours) * parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)).toFixed(1)}h pagables
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400 font-bold">
+                            Máx. {parseFloat(newCampaign.target_hours)}h pagables por entrega
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1167,7 +1237,7 @@ export default function PMDashboard() {
                     <span className="text-[10px] text-slate-500">Meta que debe entregar CADA streamer (0 = sin límite)</span>
                   </div>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Horas Directo Objetivo / Límite</label>
+                    <label className="block text-slate-300 font-bold mb-1">Horas Pagables Máx. por Directo</label>
                     <input
                       type="number"
                       step="0.5"
@@ -1177,20 +1247,41 @@ export default function PMDashboard() {
                       placeholder="0 = Sin límite"
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-slate-500">Tope máx de horas (0 = sin límite)</span>
+                    <span className="text-[10px] text-slate-500">Tope máx. pagable por entrega (0 = sin límite)</span>
                   </div>
                 </div>
 
-                {/* Multiplicador y cálculo de Directos Totales */}
-                {parseInt(editingCampaign.target_evidences, 10) > 0 && (
-                  <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 flex items-center justify-between">
-                    <span>🎯 Total de Directos de la Campaña:</span>
-                    <span className="font-semibold text-white">
-                      {parseInt(editingCampaign.target_evidences, 10)} directos/streamer × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
-                      <span className="text-amber-400 font-bold text-sm">
-                        {parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)} directos totales
-                      </span>
-                    </span>
+                {/* Multiplicador y cálculo de Directos y Horas Pagables Totales */}
+                {(parseInt(editingCampaign.target_evidences, 10) > 0 || parseFloat(editingCampaign.target_hours) > 0) && (
+                  <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 space-y-1.5">
+                    {parseInt(editingCampaign.target_evidences, 10) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>🎯 Total de Directos de la Campaña:</span>
+                        <span className="font-semibold text-white">
+                          {parseInt(editingCampaign.target_evidences, 10)} directos × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
+                          <span className="text-amber-400 font-bold">
+                            {parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)} directos totales
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {parseFloat(editingCampaign.target_hours) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>⏱️ Total Horas Pagables:</span>
+                        {parseInt(editingCampaign.target_evidences, 10) > 0 ? (
+                          <span className="font-semibold text-white">
+                            {parseFloat(editingCampaign.target_hours)}h × {parseInt(editingCampaign.target_evidences, 10)} entregas × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
+                            <span className="text-emerald-400 font-bold">
+                              {(parseFloat(editingCampaign.target_hours) * parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)).toFixed(1)}h pagables
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400 font-bold">
+                            Máx. {parseFloat(editingCampaign.target_hours)}h pagables por entrega
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -1,4 +1,6 @@
 const { db } = require('../db');
+const { getCreatorDeliveryMetrics } = require('../services/creatorMetrics.service');
+const { calculatePayableDuration, buildEffectiveCampaignProjection } = require('../services/payableHours.service');
 
 function getDashboardMetrics(req, res) {
   const { role, id: userId } = req.user;
@@ -228,6 +230,8 @@ function getDashboardMetrics(req, res) {
       WHERE cc.creator_id = ? AND c.status = 'active' AND c.deleted_at IS NULL AND s.deleted_at IS NULL
     `).get(userId).c;
 
+    const deliveryMetrics = getCreatorDeliveryMetrics(userId);
+
     return res.json({
       role,
       summary: {
@@ -238,7 +242,11 @@ function getDashboardMetrics(req, res) {
         total_views: myEvidences.total_views,
         paid_activities: myEvidences.paid_count,
         total_earned: myEvidences.total_earned,
-        active_campaigns: activeCampaigns
+        active_campaigns: activeCampaigns,
+        avg_viewers: deliveryMetrics.avg_viewers,
+        avg_duration_minutes: deliveryMetrics.avg_duration_minutes,
+        avg_duration_hours: deliveryMetrics.avg_duration_hours,
+        validated_deliveries_count: deliveryMetrics.validated_deliveries_count
       }
     });
   }
@@ -318,7 +326,22 @@ function getReportsMetrics(req, res) {
     return res.status(403).json({ error: 'Acceso restringido: Se requieren permisos administrativos o directivos.' });
   }
 
-  const { timeRange = 'all' } = req.query;
+  const { timeRange = 'all', serverId, campaignStatus } = req.query;
+
+  const campaignWhereClauses = ['c.deleted_at IS NULL', 's.deleted_at IS NULL'];
+  const campaignFilterParams = [];
+  if (serverId && serverId !== 'all') {
+    const parsedServerId = parseInt(serverId, 10);
+    if (!Number.isNaN(parsedServerId)) {
+      campaignWhereClauses.push('c.server_id = ?');
+      campaignFilterParams.push(parsedServerId);
+    }
+  }
+  if (campaignStatus && campaignStatus !== 'all') {
+    campaignWhereClauses.push('c.status = ?');
+    campaignFilterParams.push(String(campaignStatus).trim());
+  }
+  const campaignWhereSql = campaignWhereClauses.join(' AND ');
   let dateFilter = '';
   if (timeRange === '7d') {
     dateFilter = " AND ae.activity_date >= date('now', '-7 days')";
@@ -476,7 +499,7 @@ function getReportsMetrics(req, res) {
   // 6. Campaign Financial & Budget Execution (strictly non-deleted campaigns & servers)
   const campaignStats = db.prepare(`
     SELECT 
-      c.id, c.name, c.status, c.budget_internal, c.start_date, c.end_date,
+      c.id, c.server_id, c.name, c.status, c.budget_internal, c.target_evidences, c.target_hours, c.pm_fee, c.start_date, c.end_date,
       s.name as server_name, s.game as server_game,
       pm.full_name as pm_name,
       (SELECT COUNT(*) FROM campaign_creators cc WHERE cc.campaign_id = c.id) as creators_count,
@@ -487,19 +510,91 @@ function getReportsMetrics(req, res) {
     JOIN servers s ON c.server_id = s.id
     LEFT JOIN users pm ON c.pm_user_id = pm.id
     LEFT JOIN activity_evidences ae ON c.id = ae.campaign_id AND ae.status IN ('approved', 'paid') ${dateFilter}
-    WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
+    WHERE ${campaignWhereSql}
     GROUP BY c.id
     ORDER BY c.budget_internal DESC, total_views DESC
-  `).all().map(camp => {
+  `).all(...campaignFilterParams).map(camp => {
     const hours = camp.total_minutes / 60;
-    const costPerHour = hours > 0 ? (camp.budget_internal / hours).toFixed(2) : 0;
-    const cpm = camp.total_views > 0 ? ((camp.budget_internal / camp.total_views) * 1000).toFixed(2) : 0;
+    const budgetAssigned = parseFloat(camp.budget_internal) || 0;
+
+    // Gasto real ya pagado (entregas pagadas + pagos a PM)
+    const paidEvRow = db.prepare(`
+      SELECT COALESCE(SUM(payout_amount), 0) as paid_amount
+      FROM activity_evidences
+      WHERE campaign_id = ? AND status = 'paid'
+    `).get(camp.id);
+    const paidStreamersExpense = Number((parseFloat(paidEvRow?.paid_amount) || 0).toFixed(2));
+
+    const paidPmRow = db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) as paid_pm
+      FROM server_financial_transactions
+      WHERE campaign_id = ? AND type = 'expense_pm' AND status = 'completed'
+    `).get(camp.id);
+    const paidPmExpense = Number((parseFloat(paidPmRow?.paid_pm) || 0).toFixed(2));
+    const totalSpent = Number((paidStreamersExpense + paidPmExpense).toFixed(2));
+
+    // Entregas aprobadas pendientes de pago (respetando tope de horas pagables por entrega)
+    const approvedEvs = db.prepare(`
+      SELECT ae.duration_minutes, cp.hourly_rate_internal, cp.fixed_rate_internal
+      FROM activity_evidences ae
+      JOIN creator_profiles cp ON ae.creator_id = cp.user_id
+      WHERE ae.campaign_id = ? AND ae.status = 'approved'
+    `).all(camp.id);
+    const approvedPendingExpense = Number(
+      approvedEvs.reduce((acc, ev) => {
+        const hRate = parseFloat(ev.hourly_rate_internal) || 0;
+        const fRate = parseFloat(ev.fixed_rate_internal) || 0;
+        const durInfo = calculatePayableDuration(ev.duration_minutes, camp.target_hours);
+        return acc + ((durInfo.payable_minutes / 60) * hRate) + fRate;
+      }, 0).toFixed(2)
+    );
+
+    const campPmFee = parseFloat(camp.pm_fee) || 0;
+    const pendingPmFee = (camp.status !== 'completed' && campPmFee > paidPmExpense)
+      ? Number((campPmFee - paidPmExpense).toFixed(2))
+      : 0;
+    const totalPending = Number((approvedPendingExpense + pendingPmFee).toFixed(2));
+
+    // Proyección total de entregas planificadas (guardada o calculada)
+    const campCreators = db.prepare(`
+      SELECT u.id as user_id, u.full_name, cp.alias, cp.avatar_url, cp.hourly_rate_internal, cp.fixed_rate_internal
+      FROM campaign_creators cc
+      JOIN users u ON cc.creator_id = u.id
+      LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+      WHERE cc.campaign_id = ?
+    `).all(camp.id);
+    const savedProjRow = db.prepare('SELECT * FROM campaign_budget_projections WHERE campaign_id = ?').get(camp.id);
+    const { projection: effProjection } = buildEffectiveCampaignProjection(camp, campCreators, savedProjRow);
+
+    const projectedFromPlan = effProjection?.total_projected_cost || 0;
+    const projectedTotalCost = Number(Math.max(projectedFromPlan, totalSpent + totalPending).toFixed(2));
+
+    const remainingBudget = Number((budgetAssigned - totalSpent).toFixed(2));
+    const projectedRemainingBudget = Number((budgetAssigned - projectedTotalCost).toFixed(2));
+    const spentPercentage = budgetAssigned > 0 ? Number(((totalSpent / budgetAssigned) * 100).toFixed(1)) : 0;
+    const projectedPercentage = budgetAssigned > 0 ? Number(((projectedTotalCost / budgetAssigned) * 100).toFixed(1)) : 0;
+
+    const costPerHour = hours > 0 ? (totalSpent > 0 ? (totalSpent / hours).toFixed(2) : (budgetAssigned / hours).toFixed(2)) : 0;
+    const cpm = camp.total_views > 0 ? ((totalSpent > 0 ? totalSpent : budgetAssigned) / camp.total_views * 1000).toFixed(2) : 0;
 
     return {
       ...camp,
+      budget_internal: budgetAssigned,
       total_hours: hours.toFixed(1),
       cost_per_hour: costPerHour,
-      cpm
+      cpm,
+      has_saved_projection: Boolean(savedProjRow),
+      paid_streamers_expense: paidStreamersExpense,
+      paid_pm_expense: paidPmExpense,
+      total_spent: totalSpent,
+      approved_pending_expense: approvedPendingExpense,
+      pending_pm_fee: pendingPmFee,
+      total_pending: totalPending,
+      projected_total_cost: projectedTotalCost,
+      remaining_budget: remainingBudget,
+      projected_remaining_budget: projectedRemainingBudget,
+      spent_percentage: spentPercentage,
+      projected_percentage: projectedPercentage
     };
   });
 
@@ -527,8 +622,8 @@ function getReportsMetrics(req, res) {
     SELECT COALESCE(SUM(c.budget_internal), 0) as b 
     FROM campaigns c 
     JOIN servers s ON c.server_id = s.id 
-    WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
-  `).get().b;
+    WHERE ${campaignWhereSql}
+  `).get(...campaignFilterParams).b;
 
   const peakViewersGlobal = db.prepare(`
     SELECT COALESCE(MAX(ae.peak_viewers), 0) as p 
@@ -550,6 +645,14 @@ function getReportsMetrics(req, res) {
       AND s.deleted_at IS NULL
   `).get().c;
 
+  const totalBudgetSpent = Number(campaignStats.reduce((sum, c) => sum + (c.total_spent || 0), 0).toFixed(2));
+  const totalBudgetPending = Number(campaignStats.reduce((sum, c) => sum + (c.total_pending || 0), 0).toFixed(2));
+  const totalBudgetProjected = Number(campaignStats.reduce((sum, c) => sum + (c.projected_total_cost || 0), 0).toFixed(2));
+  const totalBudgetRemaining = Number((totalCampaignBudget - totalBudgetSpent).toFixed(2));
+  const totalBudgetProjectedRemaining = Number((totalCampaignBudget - totalBudgetProjected).toFixed(2));
+  const budgetSpentPercentage = totalCampaignBudget > 0 ? Number(((totalBudgetSpent / totalCampaignBudget) * 100).toFixed(1)) : 0;
+  const budgetProjectedPercentage = totalCampaignBudget > 0 ? Number(((totalBudgetProjected / totalCampaignBudget) * 100).toFixed(1)) : 0;
+
   return res.json({
     timeRange,
     summary: {
@@ -561,6 +664,13 @@ function getReportsMetrics(req, res) {
       total_paid_out: auditEvidenceStats.total_payout_liquidated,
       peak_viewers: peakViewersGlobal,
       total_campaign_budget: totalCampaignBudget,
+      total_budget_spent: totalBudgetSpent,
+      total_budget_pending: totalBudgetPending,
+      total_budget_projected: totalBudgetProjected,
+      total_budget_remaining: totalBudgetRemaining,
+      total_budget_projected_remaining: totalBudgetProjectedRemaining,
+      budget_spent_percentage: budgetSpentPercentage,
+      budget_projected_percentage: budgetProjectedPercentage,
       total_creators_active: db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'creator' AND status = 'active' AND deleted_at IS NULL").get().c,
       total_servers_active: db.prepare("SELECT COUNT(*) as c FROM servers WHERE status = 'active' AND deleted_at IS NULL").get().c,
       total_pms: db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'pm' AND status = 'active' AND deleted_at IS NULL").get().c,

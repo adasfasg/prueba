@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CampaignBudgetProjection from './CampaignBudgetProjection';
 import {
   DollarSign, Calendar, Filter, Download, Printer, RefreshCw,
   Users, Server, Shield, FileText, Search, ChevronDown, ChevronUp,
   Clock, TrendingUp, TrendingDown, ArrowDownRight, ArrowUpRight,
   CheckCircle2, AlertCircle, Eye, Sparkles, ExternalLink, X,
-  Receipt, Briefcase, Award, Edit2, Trash2
+  Receipt, Briefcase, Award, Edit2, Trash2, Calculator
 } from 'lucide-react';
 
 export default function ExpenseCutoffReport({
@@ -605,6 +606,19 @@ export default function ExpenseCutoffReport({
             <FileText className="w-3.5 h-3.5" />
             <span>Auditoría de Pagos ({reportData?.audit_log?.length || 0})</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('projection')}
+            className={`px-3.5 py-2 rounded-lg font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              subTab === 'projection'
+                ? 'bg-amber-500 text-slate-950 shadow-md'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>Proyección & Presupuesto ({reportData?.campaign_projections?.length || 0})</span>
+          </button>
         </div>
 
         {/* Live Search */}
@@ -635,10 +649,20 @@ export default function ExpenseCutoffReport({
       {subTab === 'streamers' && (
         <div className="space-y-4">
           {filteredStreamers.length === 0 ? (
-            <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl space-y-2">
+            <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl space-y-3">
               <Users className="w-8 h-8 text-slate-600 mx-auto" />
               <h4 className="text-sm font-bold text-white">No hay gastos en streamers registrados en este corte</h4>
-              <p className="text-xs text-slate-500">Prueba a seleccionar otro periodo o rango de fechas.</p>
+              <p className="text-xs text-slate-500">Prueba a seleccionar otro periodo o calcula el costo estimado de tus campañas recién creadas.</p>
+              {(reportData?.campaign_projections?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('projection')}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition-all cursor-pointer"
+                >
+                  <Calculator className="w-4 h-4" />
+                  <span>Ver Proyección & Presupuesto de Campañas</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="border border-slate-800 rounded-3xl overflow-hidden bg-slate-900/90 shadow-xl">
@@ -1140,6 +1164,15 @@ export default function ExpenseCutoffReport({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 5: PROYECCIÓN Y PRESUPUESTO DE CAMPAÑA */}
+      {subTab === 'projection' && (
+        <CampaignBudgetProjection
+          campaigns={reportData?.campaign_projections || []}
+          token={token}
+          onSaved={fetchReport}
+        />
       )}
 
       {/* ================= MODAL: EDITAR PAGO O MOVIMIENTO CONTABLE ================= */}

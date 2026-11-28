@@ -1,16 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import DashboardLayout from '../../components/DashboardLayout';
 import GroupedCampaignsView from '../../components/GroupedCampaignsView';
 import ServerFinancialsAndContracts from '../../components/ServerFinancialsAndContracts';
 import ExpenseCutoffReport from '../../components/ExpenseCutoffReport';
 import PmPayoutsManagement from '../../components/PmPayoutsManagement';
 import MultiSelectDropdown from '../../components/MultiSelectDropdown';
+import ServerReferralConfigFields from '../../components/ServerReferralConfigFields';
+import ReferralReportsReviewPanel from '../../components/ReferralReportsReviewPanel';
+import ReferralRankingAnalytics from '../../components/ReferralRankingAnalytics';
 import { useAuth } from '../../context/AuthContext';
 import { 
   ImageIcon, Receipt, Users, Server, Target, Shield, AlertTriangle, CheckCircle2, 
   Plus, Edit, Trash2, UserPlus, RefreshCw, Eye, Lock, Ban, Check,
   Search, UserCheck, DollarSign, Tv, Phone, Mail, FileText, Sparkles, X, ExternalLink, Clock, TrendingUp, Gamepad2, CheckCircle, Tag,
-  BarChart3, Flame, Download, Printer, Trophy, Layers, PieChart, Activity, Award, Filter, ArrowUpRight
+  BarChart3, Flame, Download, Printer, Trophy, Layers, PieChart, Activity, Award, Filter, ArrowUpRight, Link2
 } from 'lucide-react';
 
 export default function SuperAdminDashboard() {
@@ -43,6 +46,8 @@ export default function SuperAdminDashboard() {
   const [reportsTimeRange, setReportsTimeRange] = useState('all'); // 'all', '30d', '7d'
   const [reportsSubTab, setReportsSubTab] = useState('streamers'); // 'streamers', 'platform', 'servers', 'pms', 'financials'
   const [reportSearch, setReportSearch] = useState('');
+  const [reportServerFilter, setReportServerFilter] = useState('all');
+  const [reportStatusFilter, setReportStatusFilter] = useState('all');
 
     // Server Financial Reports State (P&L por Servidor)
   const [serverFinancials, setServerFinancials] = useState(null);
@@ -75,6 +80,12 @@ export default function SuperAdminDashboard() {
   const [editingTalent, setEditingTalent] = useState(null);
   const [talentSaving, setTalentSaving] = useState(false);
 
+  // Referrals & Server Edit state
+  const [referralReports, setReferralReports] = useState([]);
+  const [referralRankingData, setReferralRankingData] = useState(null);
+  const [editServerModalOpen, setEditServerModalOpen] = useState(false);
+  const [editingServer, setEditingServer] = useState(null);
+
   // Modals state
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
@@ -87,7 +98,7 @@ export default function SuperAdminDashboard() {
     alias: '', hourly_rate_internal: 0, fixed_rate_internal: 0
   });
   const [newServer, setNewServer] = useState({
-    name: '', game: 'Metin2', contact_info: '', pm_user_id: '', pm_ids: [], budget: '', owner_user_id: '', website_url: '', notes: '', creator_ids: []
+    name: '', game: 'Metin2', contact_info: '', pm_user_id: '', pm_ids: [], budget: '', owner_user_id: '', website_url: '', allow_referrals: false, referral_upload_day: '', notes: '', creator_ids: []
   });
   const [newCampaign, setNewCampaign] = useState({
     name: '', server_id: '', objective: '', requirements: '', budget_internal: 0, target_evidences: 0, target_hours: 0, pm_fee: 0, status: 'active', creator_ids: [], pm_ids: []
@@ -98,14 +109,15 @@ export default function SuperAdminDashboard() {
     try {
       const headers = { Authorization: `Bearer ${token}` };
       
-      const [mRes, uRes, sRes, cRes, aRes, crRes, eRes] = await Promise.all([
+      const [mRes, uRes, sRes, cRes, aRes, crRes, eRes, refRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/users', { headers }),
         fetch('/api/servers', { headers }),
         fetch('/api/campaigns', { headers }),
         fetch('/api/audit?limit=25', { headers }),
         fetch('/api/creators', { headers }),
-        fetch('/api/evidences', { headers })
+        fetch('/api/evidences', { headers }),
+        fetch('/api/referrals', { headers })
       ]);
 
       if (mRes.ok) setMetrics(await mRes.json());
@@ -115,6 +127,7 @@ export default function SuperAdminDashboard() {
       if (aRes.ok) setAuditLogs(await aRes.json());
       if (crRes.ok) setCreatorsList(await crRes.json());
       if (eRes && eRes.ok) setEvidences(await eRes.json());
+      if (refRes && refRes.ok) setReferralReports(await refRes.json());
     } catch (err) {
       console.error(err);
     } finally {
@@ -270,6 +283,10 @@ export default function SuperAdminDashboard() {
   // Handle Create Server
   const handleCreateServerSubmit = async (e) => {
     e.preventDefault();
+    if (newServer.allow_referrals && !(newServer.referral_upload_day || '').replace('Día específico: ', '').trim()) {
+      alert('Selecciona o especifica el día programado para subir los datos de referidos.');
+      return;
+    }
     try {
       const res = await fetch('/api/servers', {
         method: 'POST',
@@ -278,11 +295,62 @@ export default function SuperAdminDashboard() {
       });
       if (res.ok) {
         setServerModalOpen(false);
-        setNewServer({ name: '', game: 'Metin2', contact_info: '', pm_user_id: '', pm_ids: [], budget: '', owner_user_id: '', website_url: '', notes: '', creator_ids: [] });
+        setNewServer({ name: '', game: 'Metin2', contact_info: '', pm_user_id: '', pm_ids: [], budget: '', owner_user_id: '', website_url: '', allow_referrals: false, referral_upload_day: '', notes: '', creator_ids: [] });
         fetchData();
       } else {
         const err = await res.json();
         alert(err.error);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Handle Open & Save Edit Server (Referidos & Info)
+  const handleOpenEditServer = (srv) => {
+    setEditingServer({
+      id: srv.id,
+      name: srv.name || '',
+      game: srv.game || 'Metin2',
+      contact_info: srv.contact_info || '',
+      website_url: srv.website_url || '',
+      budget: srv.budget ?? 0,
+      owner_user_id: srv.owner_user_id ? String(srv.owner_user_id) : '',
+      allow_referrals: Boolean(srv.allow_referrals),
+      referral_upload_day: srv.referral_upload_day || ''
+    });
+    setEditServerModalOpen(true);
+  };
+
+  const handleUpdateServerSubmit = async (e) => {
+    e.preventDefault();
+    if (!editingServer) return;
+    if (editingServer.allow_referrals && !(editingServer.referral_upload_day || '').replace('Día específico: ', '').trim()) {
+      alert('Selecciona o especifica el día programado para subir los datos de referidos.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/servers/${editingServer.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          name: editingServer.name,
+          game: editingServer.game,
+          contact_info: editingServer.contact_info,
+          website_url: editingServer.website_url,
+          budget: parseFloat(editingServer.budget) || 0,
+          owner_user_id: editingServer.owner_user_id || null,
+          allow_referrals: editingServer.allow_referrals,
+          referral_upload_day: editingServer.allow_referrals ? editingServer.referral_upload_day : null
+        })
+      });
+      if (res.ok) {
+        setEditServerModalOpen(false);
+        setEditingServer(null);
+        fetchData();
+      } else {
+        const err = await res.json();
+        alert(err.error || 'Error al actualizar servidor');
       }
     } catch (err) {
       console.error(err);
@@ -515,10 +583,14 @@ export default function SuperAdminDashboard() {
   const handleOpenPayModal = (ev) => {
     setSelectedEvidenceForPay(ev);
     setIsEditingPayment(false);
+    const payableHrs = ev.payable_hours !== undefined ? ev.payable_hours : Number(((ev.duration_minutes || 0) / 60).toFixed(2));
+    const streamedHrs = Number(((ev.duration_minutes || 0) / 60).toFixed(1));
     setPayoutForm({
       payout_amount: ev.suggested_payout !== undefined ? ev.suggested_payout : 0,
       payment_reference: `TRX-${Math.floor(100000 + Math.random() * 900000)}`,
-      payment_notes: `Liquidación por ${((ev.duration_minutes || 0) / 60).toFixed(1)}h de stream en ${ev.platform}`
+      payment_notes: ev.is_hours_capped
+        ? `Liquidación por ${payableHrs}h pagables (tope máx. de ${streamedHrs}h transmitidas) en ${ev.platform}`
+        : `Liquidación por ${payableHrs}h de stream en ${ev.platform}`
     });
     setPayModalOpen(true);
   };
@@ -732,6 +804,47 @@ export default function SuperAdminDashboard() {
     }
   }, [activeTab, reportsTimeRange]);
 
+  const reportServerOptions = useMemo(() => {
+    const map = new Map();
+    (servers || []).forEach(s => {
+      map.set(String(s.id), { id: s.id, name: s.name, game: s.game });
+    });
+    (reportsData?.campaigns || []).forEach(c => {
+      if (c.server_id != null && !map.has(String(c.server_id))) {
+        map.set(String(c.server_id), { id: c.server_id, name: c.server_name, game: c.server_game });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }, [servers, reportsData]);
+
+  const filteredReportCampaigns = useMemo(() => {
+    const list = reportsData?.campaigns || [];
+    return list.filter(c => {
+      const matchesServer = reportServerFilter === 'all' || String(c.server_id) === String(reportServerFilter);
+      const matchesStatus = reportStatusFilter === 'all' || String(c.status || '').toLowerCase() === String(reportStatusFilter).toLowerCase();
+      return matchesServer && matchesStatus;
+    });
+  }, [reportsData, reportServerFilter, reportStatusFilter]);
+
+  const filteredReportBudgetSummary = useMemo(() => {
+    const budget = Number(filteredReportCampaigns.reduce((sum, c) => sum + (parseFloat(c.budget_internal) || 0), 0).toFixed(2));
+    const spent = Number(filteredReportCampaigns.reduce((sum, c) => sum + (parseFloat(c.total_spent) || 0), 0).toFixed(2));
+    const pending = Number(filteredReportCampaigns.reduce((sum, c) => sum + (parseFloat(c.total_pending) || 0), 0).toFixed(2));
+    const projected = Number(filteredReportCampaigns.reduce((sum, c) => sum + (parseFloat(c.projected_total_cost) || 0), 0).toFixed(2));
+    const remaining = Number((budget - spent).toFixed(2));
+    const projectedRemaining = Number((budget - projected).toFixed(2));
+    return {
+      total_campaign_budget: budget,
+      total_budget_spent: spent,
+      total_budget_pending: pending,
+      total_budget_projected: projected,
+      total_budget_remaining: remaining,
+      total_budget_projected_remaining: projectedRemaining,
+      budget_spent_percentage: budget > 0 ? Number(((spent / budget) * 100).toFixed(1)) : 0,
+      budget_projected_percentage: budget > 0 ? Number(((projected / budget) * 100).toFixed(1)) : 0
+    };
+  }, [filteredReportCampaigns]);
+
   // Export CSV Handler
   const handleExportCSV = () => {
     if (!reportsData) return;
@@ -755,9 +868,14 @@ export default function SuperAdminDashboard() {
         csvContent += `"${pm.full_name}","@${pm.username || ''}","${pm.email}","${pm.phone || ''}","${pm.servers_count}","${pm.active_campaigns_count}","${pm.approved_evidences_count}","${pm.total_views_managed}","${pm.total_hours_managed}"\n`;
       });
     } else if (reportsSubTab === 'financials') {
-      csvContent = 'Campaña,Servidor,Juego,PM,Estado,Presupuesto ($),Creadores,Vistas Totales,Horas,Costo x Hora ($),CPM ($)\n';
-      (reportsData.campaigns || []).forEach(c => {
-        csvContent += `"${c.name}","${c.server_name}","${c.server_game}","${c.pm_name || ''}","${c.status}","${c.budget_internal}","${c.creators_count}","${c.total_views}","${c.total_hours}","${c.cost_per_hour}","${c.cpm}"\n`;
+      csvContent = 'Campaña,Servidor,Juego,PM,Estado,Presupuesto ($),Gastado Real ($),Pendiente ($),Proyectado ($),Remanente Proyectado ($),Creadores,Vistas Totales,Horas\n';
+      filteredReportCampaigns.forEach(c => {
+        csvContent += `"${c.name}","${c.server_name}","${c.server_game}","${c.pm_name || ''}","${c.status}","${c.budget_internal || 0}","${c.total_spent || 0}","${c.total_pending || 0}","${c.projected_total_cost || 0}","${c.projected_remaining_budget ?? 0}","${c.creators_count}","${c.total_views}","${c.total_hours}"\n`;
+      });
+    } else if (reportsSubTab === 'referrals') {
+      csvContent = 'Rank,Servidor,Juego,Streamer,Usuario,Codigos,Total Referidos,Verificados,Por Verificar,Reportes,Cuota (%)\n';
+      (referralRankingData?.by_server_and_streamer || []).forEach(r => {
+        csvContent += `"${r.rank}","${r.server_name}","${r.server_game}","${r.creator_alias}","@${r.creator_username || ''}","${(r.referral_codes || []).join(' | ')}","${r.total_referrals}","${r.verified_referrals}","${r.pending_referrals}","${r.reports_count}","${r.share_percentage}%"\n`;
       });
     } else {
       csvContent = 'Ecosistema / Juego,Servidores,Campañas,Vistas Totales,Horas Totales,% Audiencia\n';
@@ -797,8 +915,9 @@ export default function SuperAdminDashboard() {
       email: user.email || '',
       phone: user.phone || '',
       status: user.status || 'active',
+      password: '',
       notes: user.notes || '',
-      alias: user.creator_alias || '',
+      alias: user.creator_alias || (user.role === 'creator' ? (user.full_name || user.username || '') : ''),
       bio: user.creator_bio || '',
       games: Array.isArray(user.creator_games) ? user.creator_games.join(', ') : (user.creator_games || ''),
       platforms: Array.isArray(user.creator_platforms) ? user.creator_platforms.join(', ') : (user.creator_platforms || ''),
@@ -821,14 +940,25 @@ export default function SuperAdminDashboard() {
     if (!editingTalent) return;
     setTalentSaving(true);
     try {
+      if (editingTalent.password && editingTalent.password.length < 6) {
+        alert('La nueva contraseña debe tener al menos 6 caracteres.');
+        setTalentSaving(false);
+        return;
+      }
+
       const payload = {
         username: editingTalent.username,
         full_name: editingTalent.full_name,
         email: editingTalent.email,
+        role: editingTalent.role,
         phone: editingTalent.phone,
         status: editingTalent.status,
         notes: editingTalent.notes
       };
+
+      if (editingTalent.password && editingTalent.password.trim() !== '') {
+        payload.password = editingTalent.password;
+      }
 
       if (editingTalent.role === 'creator') {
         payload.alias = editingTalent.alias;
@@ -1266,24 +1396,63 @@ export default function SuperAdminDashboard() {
                       </div>
 
                       {/* Metrics Snapshot */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs">
-                        <div>
-                          <span className="text-[10px] text-slate-400 uppercase font-bold">Duración</span>
-                          <div className="font-bold text-white mt-0.5">{ev.duration_minutes} min ({((ev.duration_minutes || 0) / 60).toFixed(1)}h)</div>
+                      {ev.type === 'video' || ev.type === 'post' ? (
+                        <div className="p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs flex items-center justify-between">
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">Tipo de Contenido</span>
+                            <div className="font-bold text-amber-400 mt-0.5">{ev.type === 'post' ? 'Publicidad / Publicación' : 'Video Publicado'}</div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">Fecha de Publicación</span>
+                            <div className="font-bold text-white mt-0.5">{ev.activity_date}</div>
+                          </div>
                         </div>
-                        <div>
-                          <span className="text-[10px] text-slate-400 uppercase font-bold">Audiencia Media</span>
-                          <div className="font-bold text-white mt-0.5">{ev.avg_viewers} viewers</div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-950/70 rounded-xl border border-slate-800/80 text-xs">
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">Duración</span>
+                            <div className="font-bold text-white mt-0.5">{ev.duration_minutes} min ({((ev.duration_minutes || 0) / 60).toFixed(1)}h)</div>
+                            {ev.is_hours_capped && (
+                              <div className="text-[10px] font-semibold text-amber-400 mt-0.5">
+                                Pagable: {ev.payable_hours}h (tope {ev.max_hours_per_delivery}h)
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">{ev.platform === 'TikTok' ? 'Media Espectadores' : 'Promedio Espectadores'}</span>
+                            <div className="font-bold text-white mt-0.5">{ev.avg_viewers} viewers</div>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">{ev.platform === 'TikTok' ? 'Pico Espectadores' : 'Max Espectadores'}</span>
+                            <div className="font-bold text-orange-400 mt-0.5">{ev.peak_viewers} viewers</div>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-400 uppercase font-bold">Total Visualizaciones</span>
+                            <div className="font-bold text-emerald-400 mt-0.5">{ev.total_views}</div>
+                          </div>
+                          {ev.platform === 'TikTok' ? (
+                            <>
+                              <div>
+                                <span className="text-[10px] text-slate-400 uppercase font-bold">Likes</span>
+                                <div className="font-bold text-pink-400 mt-0.5">{ev.likes_count || 0}</div>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-slate-400 uppercase font-bold">Comentarios</span>
+                                <div className="font-bold text-sky-400 mt-0.5">{ev.comments_count || 0}</div>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-slate-400 uppercase font-bold">Compartidos</span>
+                                <div className="font-bold text-amber-400 mt-0.5">{ev.shares_count || 0}</div>
+                              </div>
+                            </>
+                          ) : (
+                            <div>
+                              <span className="text-[10px] text-slate-400 uppercase font-bold">Participantes Chat</span>
+                              <div className="font-bold text-sky-400 mt-0.5">{ev.chat_participants || 0}</div>
+                            </div>
+                          )}
                         </div>
-                        <div>
-                          <span className="text-[10px] text-slate-400 uppercase font-bold">Pico Máximo</span>
-                          <div className="font-bold text-orange-400 mt-0.5">{ev.peak_viewers} viewers</div>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-slate-400 uppercase font-bold">Visualizaciones</span>
-                          <div className="font-bold text-emerald-400 mt-0.5">{ev.total_views}</div>
-                        </div>
-                      </div>
+                      )}
 
                       {/* Content URL, Notes and Proofs */}
                       <div className="space-y-2 text-xs">
@@ -1422,6 +1591,13 @@ export default function SuperAdminDashboard() {
               </div>
             )}
 
+            {/* Auditoría y Verificación de Referidos de Streamers */}
+            <ReferralReportsReviewPanel
+              reports={referralReports}
+              token={token}
+              onRefresh={fetchData}
+              onPreviewImage={setImageModalUrl}
+            />
           </div>
         );
       })()}
@@ -1498,6 +1674,14 @@ export default function SuperAdminDashboard() {
                         ) : (
                           <div className="flex items-center justify-end gap-2">
                             <button
+                              type="button"
+                              onClick={() => handleOpenEditTalent(u)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer"
+                              title="Editar usuario"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
                               onClick={() => handleToggleUserStatus(u.id, u.status)}
                               className={`p-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                 u.status === 'active' 
@@ -1556,7 +1740,19 @@ export default function SuperAdminDashboard() {
                     />
                     <div>
                       <h4 className="text-base font-bold text-white">{server.name}</h4>
-                      <span className="text-[11px] text-amber-400 font-semibold">{server.game || 'Metin2'}</span>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <span className="text-[11px] text-amber-400 font-semibold">{server.game || 'Metin2'}</span>
+                        {server.allow_referrals ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
+                            <Link2 className="w-3 h-3" />
+                            <span>Referidos: {server.referral_upload_day || 'Sí'}</span>
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">
+                            Sin referidos
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -1697,7 +1893,16 @@ export default function SuperAdminDashboard() {
                     <span>Control Exclusivo Super Admin</span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditServer(server)}
+                      className="px-3 py-1.5 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer"
+                      title="Editar configuración del servidor y referidos"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      <span>Editar</span>
+                    </button>
                     {/* Toggle Suspender / Reactivar */}
                     <button
                       type="button"
@@ -1758,6 +1963,7 @@ export default function SuperAdminDashboard() {
           onToggleStatusCampaign={handleToggleCampaignStatus}
           onAssignCreator={handleAssignCreatorToCampaign}
           onRemoveCreator={handleRemoveCreatorFromCampaign}
+          onRefresh={fetchData}
         />
       )}
 
@@ -1918,14 +2124,49 @@ export default function SuperAdminDashboard() {
                 </div>
               </div>
 
-              <div className="p-5 bg-slate-900 border border-slate-800 rounded-2xl relative overflow-hidden">
-                <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Presupuesto en Campañas</div>
-                <div className="text-3xl font-extrabold text-white font-heading mt-1.5">
-                  ${(reportsData.summary.total_campaign_budget || 0).toLocaleString()}
+              <div
+                onClick={() => setReportsSubTab('financials')}
+                className="p-5 bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-2xl relative overflow-hidden cursor-pointer transition-all group"
+                title="Ver desglose detallado de gasto y proyección"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Presupuesto en Campañas</div>
+                  <span className="text-[10px] font-bold text-amber-400 group-hover:underline">Desglose →</span>
                 </div>
-                <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-                  <Target className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{reportsData.summary.total_servers_active || 0} servidores en ejecución</span>
+                <div className="flex items-baseline justify-between gap-2 mt-1.5">
+                  <div className="text-3xl font-extrabold text-white font-heading">
+                    ${(reportsData.summary.total_campaign_budget || 0).toLocaleString()}
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-emerald-400">
+                    {reportsData.summary.budget_spent_percentage || 0}% gastado
+                  </span>
+                </div>
+
+                {/* Barra de ejecución real vs proyectada */}
+                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2 relative">
+                  <div
+                    className="h-full bg-indigo-500/50 absolute left-0 top-0 rounded-full"
+                    style={{ width: `${Math.min(100, reportsData.summary.budget_projected_percentage || 0)}%` }}
+                  />
+                  <div
+                    className={`h-full relative rounded-full ${(reportsData.summary.budget_spent_percentage || 0) > 100 ? 'bg-red-500' : 'bg-emerald-400'}`}
+                    style={{ width: `${Math.min(100, reportsData.summary.budget_spent_percentage || 0)}%` }}
+                  />
+                </div>
+
+                <div className="mt-2.5 pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
+                  <div className="text-slate-400">
+                    Gastado: <strong className="text-emerald-400 font-mono">${(reportsData.summary.total_budget_spent || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="text-slate-400 text-right">
+                    Por pagar: <strong className="text-amber-300 font-mono">${(reportsData.summary.total_budget_pending || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="text-slate-400">
+                    Proyectado: <strong className="text-indigo-300 font-mono">${(reportsData.summary.total_budget_projected || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="text-slate-400 text-right">
+                    Tras proy.: <strong className={`font-mono ${(reportsData.summary.total_budget_projected_remaining ?? reportsData.summary.total_budget_remaining ?? 0) >= 0 ? 'text-white' : 'text-red-400'}`}>${(reportsData.summary.total_budget_projected_remaining ?? reportsData.summary.total_budget_remaining ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2026,7 +2267,30 @@ export default function SuperAdminDashboard() {
               <DollarSign className="w-4 h-4" />
               <span>Campañas & Presupuesto</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setReportsSubTab('referrals')}
+              className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 cursor-pointer ${
+                reportsSubTab === 'referrals'
+                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-md font-extrabold'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+              }`}
+            >
+              <Link2 className="w-4 h-4" />
+              <span>Ranking de Referidos</span>
+            </button>
           </div>
+
+          {/* Subtab: Ranking de Referidos por Servidor y Streamer */}
+          {reportsSubTab === 'referrals' && (
+            <ReferralRankingAnalytics
+              token={token}
+              servers={servers}
+              timeRange={reportsTimeRange}
+              onDataLoaded={setReferralRankingData}
+            />
+          )}
 
           {/* Subtab: Expense Cutoff Report (Informe de Gastos por Cortes o Fechas) */}
           {reportsSubTab === 'expense_cutoffs' && (
@@ -2477,13 +2741,109 @@ export default function SuperAdminDashboard() {
           {/* Subtab 5: Financials & Campaign Budgets */}
           {reportsSubTab === 'financials' && reportsData && (
             <div className="space-y-6">
+              {/* Filtros por Servidor y Estado de Campaña */}
+              <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-300">
+                    <Filter className="w-4 h-4 text-amber-400" />
+                    <span>Filtros:</span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Servidor</label>
+                    <select
+                      value={reportServerFilter}
+                      onChange={(e) => setReportServerFilter(e.target.value)}
+                      className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:border-amber-500 outline-none"
+                    >
+                      <option value="all">Todos los Servidores ({reportServerOptions.length})</option>
+                      {reportServerOptions.map(srv => (
+                        <option key={srv.id} value={String(srv.id)}>
+                          {srv.name}{srv.game ? ` (${srv.game})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Estado</label>
+                    <select
+                      value={reportStatusFilter}
+                      onChange={(e) => setReportStatusFilter(e.target.value)}
+                      className="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:border-amber-500 outline-none"
+                    >
+                      <option value="all">Todos los Estados</option>
+                      <option value="active">Activa (Active)</option>
+                      <option value="paused">Pausada (Paused)</option>
+                      <option value="completed">Finalizada (Completed)</option>
+                      <option value="cancelled">Cancelada (Cancelled)</option>
+                    </select>
+                  </div>
+
+                  {(reportServerFilter !== 'all' || reportStatusFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => { setReportServerFilter('all'); setReportStatusFilter('all'); }}
+                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-amber-300 flex items-center gap-1 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Limpiar filtros
+                    </button>
+                  )}
+                </div>
+
+                <div className="text-xs text-slate-400 font-mono">
+                  Mostrando <span className="text-white font-bold">{filteredReportCampaigns.length}</span> de {reportsData.campaigns?.length || 0} campañas
+                </div>
+              </div>
+
+              {/* Resumen Consolidado de Ejecución y Proyección de Presupuesto */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Presupuesto Asignado</div>
+                  <div className="text-xl font-black text-white font-mono mt-1">
+                    ${(filteredReportBudgetSummary.total_campaign_budget || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="p-4 bg-slate-900 border border-emerald-500/30 rounded-2xl">
+                  <div className="text-[10px] font-bold uppercase text-emerald-400">Gastado Real (Pagado)</div>
+                  <div className="text-xl font-black text-emerald-400 font-mono mt-1">
+                    ${(filteredReportBudgetSummary.total_budget_spent || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{filteredReportBudgetSummary.budget_spent_percentage || 0}% ejecutado</div>
+                </div>
+                <div className="p-4 bg-slate-900 border border-amber-500/30 rounded-2xl">
+                  <div className="text-[10px] font-bold uppercase text-amber-400">Pendiente (Entregas + PM)</div>
+                  <div className="text-xl font-black text-amber-300 font-mono mt-1">
+                    ${(filteredReportBudgetSummary.total_budget_pending || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Aprobado por liquidar</div>
+                </div>
+                <div className="p-4 bg-slate-900 border border-indigo-500/30 rounded-2xl">
+                  <div className="text-[10px] font-bold uppercase text-indigo-300">Proyección Total</div>
+                  <div className="text-xl font-black text-indigo-300 font-mono mt-1">
+                    ${(filteredReportBudgetSummary.total_budget_projected || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{filteredReportBudgetSummary.budget_projected_percentage || 0}% del presupuesto</div>
+                </div>
+                <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl col-span-2 lg:col-span-1">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Remanente Proyectado</div>
+                  <div className={`text-xl font-black font-mono mt-1 ${(filteredReportBudgetSummary.total_budget_projected_remaining || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    ${(filteredReportBudgetSummary.total_budget_projected_remaining || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    Disp. actual: ${(filteredReportBudgetSummary.total_budget_remaining || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+              </div>
+
               <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
                 <div className="p-4 border-b border-slate-800 flex items-center justify-between">
                   <div>
-                    <h4 className="text-sm font-bold text-white font-heading">Balance Presupuestario y Eficiencia de Campañas</h4>
-                    <p className="text-xs text-slate-400">Análisis del costo por hora de transmisión y costo por mil impresiones (CPM).</p>
+                    <h4 className="text-sm font-bold text-white font-heading">Ejecución y Proyección de Presupuesto por Campaña</h4>
+                    <p className="text-xs text-slate-400">Control de gasto real pagado, entregas aprobadas pendientes de pago y proyección total estimada.</p>
                   </div>
-                  <span className="text-xs text-slate-400 font-mono">{reportsData.campaigns?.length || 0} campañas</span>
+                  <span className="text-xs text-slate-400 font-mono">{filteredReportCampaigns.length} campañas</span>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -2491,46 +2851,83 @@ export default function SuperAdminDashboard() {
                     <thead className="bg-slate-950/80 text-slate-400 uppercase tracking-wider text-[10px] border-b border-slate-800">
                       <tr>
                         <th className="p-4">Campaña</th>
-                        <th className="p-4">Servidor</th>
-                        <th className="p-4">PM a Cargo</th>
-                        <th className="p-4 text-right">Presupuesto ($)</th>
-                        <th className="p-4 text-center">Creadores</th>
-                        <th className="p-4 text-right">Horas Stream</th>
-                        <th className="p-4 text-right">Vistas Totales</th>
-                        <th className="p-4 text-right">Costo x Hora</th>
-                        <th className="p-4 text-right">CPM Estimado</th>
+                        <th className="p-4">Servidor / PM</th>
+                        <th className="p-4 text-right">Presupuesto</th>
+                        <th className="p-4 text-right">Gastado Real</th>
+                        <th className="p-4 text-right">Pendiente</th>
+                        <th className="p-4 text-right">Proyectado</th>
+                        <th className="p-4 text-right">Remanente</th>
+                        <th className="p-4 text-center">Ejecución</th>
+                        <th className="p-4 text-center">Horas / Vistas</th>
                         <th className="p-4 text-center">Estado</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
-                      {(reportsData.campaigns || []).map((c) => (
+                      {filteredReportCampaigns.length === 0 ? (
+                        <tr>
+                          <td colSpan="10" className="p-8 text-center text-slate-400">
+                            No se encontraron campañas con el servidor o estado seleccionado.
+                          </td>
+                        </tr>
+                      ) : filteredReportCampaigns.map((c) => (
                         <tr key={c.id} className="hover:bg-slate-800/40 transition-colors">
-                          <td className="p-4 font-bold text-white">
-                            {c.name}
+                          <td className="p-4">
+                            <div className="font-bold text-white">{c.name}</div>
+                            {c.has_saved_projection && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded bg-blue-500/10 text-blue-300 border border-blue-500/20">
+                                ★ Proyección guardada
+                              </span>
+                            )}
                           </td>
-                          <td className="p-4 text-slate-300 font-medium">{c.server_name} <span className="text-[10px] text-amber-400">({c.server_game})</span></td>
-                          <td className="p-4 text-slate-400">{c.pm_name || 'N/A'}</td>
-                          <td className="p-4 text-right font-extrabold text-emerald-400 font-mono text-sm">
-                            ${(c.budget_internal || 0).toLocaleString()}
+                          <td className="p-4">
+                            <div className="text-slate-300 font-medium">{c.server_name} <span className="text-[10px] text-amber-400">({c.server_game})</span></div>
+                            <div className="text-[10px] text-slate-500">PM: {c.pm_name || 'N/A'}</div>
                           </td>
-                          <td className="p-4 text-center font-mono font-semibold">
-                            {c.creators_count}
+                          <td className="p-4 text-right font-extrabold text-white font-mono">
+                            ${(c.budget_internal || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
-                          <td className="p-4 text-right font-mono text-orange-400">
-                            {c.total_hours}h
+                          <td className="p-4 text-right font-bold text-emerald-400 font-mono">
+                            ${(c.total_spent || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            <div className="text-[10px] text-slate-500 font-normal">{c.spent_percentage || 0}%</div>
                           </td>
-                          <td className="p-4 text-right font-bold text-white font-mono">
-                            {c.total_views.toLocaleString()}
+                          <td className="p-4 text-right font-bold text-amber-300 font-mono">
+                            ${(c.total_pending || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
-                          <td className="p-4 text-right font-mono text-slate-300">
-                            {c.cost_per_hour > 0 ? `${c.cost_per_hour}/h` : '-'}
+                          <td className="p-4 text-right font-bold text-indigo-300 font-mono">
+                            ${(c.projected_total_cost || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            <div className="text-[10px] text-slate-500 font-normal">{c.projected_percentage || 0}%</div>
                           </td>
-                          <td className="p-4 text-right font-mono text-amber-300 font-bold">
-                            {c.cpm > 0 ? `${c.cpm}` : '-'}
+                          <td className={`p-4 text-right font-bold font-mono ${(c.projected_remaining_budget ?? c.remaining_budget ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                            ${(c.projected_remaining_budget ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            <div className="text-[10px] text-slate-500 font-normal">Real: ${(c.remaining_budget ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                          </td>
+                          <td className="p-4 w-32">
+                            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative" title={`Gastado: ${c.spent_percentage || 0}% | Proyectado: ${c.projected_percentage || 0}%`}>
+                              <div
+                                className="h-full bg-indigo-500/50 absolute left-0 top-0 rounded-full"
+                                style={{ width: `${Math.min(100, c.projected_percentage || 0)}%` }}
+                              />
+                              <div
+                                className={`h-full relative rounded-full ${(c.spent_percentage || 0) > 100 ? 'bg-red-500' : 'bg-emerald-400'}`}
+                                style={{ width: `${Math.min(100, c.spent_percentage || 0)}%` }}
+                              />
+                            </div>
+                          </td>
+                          <td className="p-4 text-center font-mono">
+                            <div className="text-orange-400">{c.total_hours}h</div>
+                            <div className="text-[10px] text-slate-400">{c.total_views.toLocaleString()} views</div>
                           </td>
                           <td className="p-4 text-center">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              c.status === 'active' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-800 text-slate-400'
+                              c.status === 'active'
+                                ? 'bg-emerald-500/10 text-emerald-400'
+                                : c.status === 'paused'
+                                  ? 'bg-amber-500/10 text-amber-400'
+                                  : c.status === 'completed'
+                                    ? 'bg-blue-500/10 text-blue-400'
+                                    : c.status === 'cancelled'
+                                      ? 'bg-red-500/10 text-red-400'
+                                      : 'bg-slate-800 text-slate-400'
                             }`}>
                               {c.status}
                             </span>
@@ -3172,9 +3569,9 @@ export default function SuperAdminDashboard() {
             <div className="p-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-white font-heading">
-                  Modificar Información de {editingTalent.role === 'pm' ? 'Promoter Manager' : 'Streamer'}
+                  Editar Usuario: {editingTalent.full_name || editingTalent.username}
                 </h3>
-                <p className="text-xs text-slate-400">Actualiza los datos de perfil, tarifas internas y notas operativas.</p>
+                <p className="text-xs text-slate-400">Actualiza datos de acceso, rol, contraseña, tarifas internas y notas operativas.</p>
               </div>
               <button
                 onClick={() => { setEditTalentModalOpen(false); setEditingTalent(null); }}
@@ -3239,16 +3636,47 @@ export default function SuperAdminDashboard() {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-slate-300 font-bold mb-1">Estado de Cuenta</label>
-                  <select
-                    value={editingTalent.status}
-                    onChange={e => setEditingTalent({ ...editingTalent, status: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
-                  >
-                    <option value="active">Activo (Acceso habilitado)</option>
-                    <option value="suspended">Suspendido (Acceso revocado)</option>
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Rol del Usuario</label>
+                    <select
+                      value={editingTalent.role}
+                      disabled={editingTalent.id === 1}
+                      onChange={e => setEditingTalent({ ...editingTalent, role: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 disabled:opacity-50"
+                    >
+                      <option value="director_ops">Director Operacional</option>
+                      <option value="director_pms">Director de PMs</option>
+                      <option value="director_creators">Director de Creadores</option>
+                      <option value="pm">Promoter Manager (PM)</option>
+                      <option value="creator">Creador / Streamer</option>
+                      <option value="server_owner">Dueño de Servidor</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Estado de Cuenta</label>
+                    <select
+                      value={editingTalent.status}
+                      onChange={e => setEditingTalent({ ...editingTalent, status: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                    >
+                      <option value="active">Activo (Acceso habilitado)</option>
+                      <option value="suspended">Suspendido (Acceso revocado)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Nueva Contraseña (Opcional)</label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      value={editingTalent.password || ''}
+                      onChange={e => setEditingTalent({ ...editingTalent, password: e.target.value })}
+                      placeholder="Dejar vacío para no cambiar"
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                    />
+                  </div>
                 </div>
 
                 {/* Creator Specific Fields */}
@@ -3684,6 +4112,15 @@ export default function SuperAdminDashboard() {
                     helperText="Los streamers seleccionados quedarán habilitados para las campañas de este servidor."
                   />
                 </div>
+
+                {/* Configuración Condicional de Referidos */}
+                <ServerReferralConfigFields
+                  allowReferrals={newServer.allow_referrals}
+                  referralUploadDay={newServer.referral_upload_day}
+                  onChange={({ allow_referrals, referral_upload_day }) =>
+                    setNewServer(prev => ({ ...prev, allow_referrals, referral_upload_day }))
+                  }
+                />
               </div>
 
               <div className="p-4 bg-slate-950 border-t border-slate-800 flex justify-end gap-3 shrink-0">
@@ -3699,6 +4136,126 @@ export default function SuperAdminDashboard() {
                   className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-lg transition-colors cursor-pointer"
                 >
                   Crear Servidor y Guardar Asignaciones
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Server (Admin) */}
+      {editServerModalOpen && editingServer && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
+            <div className="p-5 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-white font-heading">Editar Servidor y Referidos</h3>
+                <p className="text-[11px] text-slate-400">Actualiza datos del servidor y habilita/programa los referidos para streamers.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setEditServerModalOpen(false); setEditingServer(null); }}
+                className="text-slate-500 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateServerSubmit} className="flex flex-col flex-1 overflow-hidden">
+              <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1 custom-scrollbar">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Nombre del Servidor *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingServer.name}
+                      onChange={e => setEditingServer({ ...editingServer, name: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Juego *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingServer.game}
+                      onChange={e => setEditingServer({ ...editingServer, game: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Website URL</label>
+                    <input
+                      type="url"
+                      value={editingServer.website_url}
+                      onChange={e => setEditingServer({ ...editingServer, website_url: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Contacto / Discord</label>
+                    <input
+                      type="text"
+                      value={editingServer.contact_info}
+                      onChange={e => setEditingServer({ ...editingServer, contact_info: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Presupuesto ($ USD)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={editingServer.budget}
+                      onChange={e => setEditingServer({ ...editingServer, budget: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Dueño de Servidor</label>
+                    <select
+                      value={editingServer.owner_user_id}
+                      onChange={e => setEditingServer({ ...editingServer, owner_user_id: e.target.value })}
+                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                    >
+                      <option value="">-- Sin Dueño Vinculado --</option>
+                      {ownersList.map(o => (
+                        <option key={o.id} value={o.id}>{o.full_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <ServerReferralConfigFields
+                  allowReferrals={editingServer.allow_referrals}
+                  referralUploadDay={editingServer.referral_upload_day}
+                  onChange={({ allow_referrals, referral_upload_day }) =>
+                    setEditingServer(prev => ({ ...prev, allow_referrals, referral_upload_day }))
+                  }
+                />
+              </div>
+
+              <div className="p-4 bg-slate-950 border-t border-slate-800 flex justify-end gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { setEditServerModalOpen(false); setEditingServer(null); }}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-lg cursor-pointer"
+                >
+                  Guardar Cambios
                 </button>
               </div>
             </form>
@@ -3818,7 +4375,7 @@ export default function SuperAdminDashboard() {
                     <span className="text-[10px] text-slate-500">Meta que debe entregar CADA streamer (0 = sin límite)</span>
                   </div>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Horas Directo Objetivo / Límite</label>
+                    <label className="block text-slate-300 font-bold mb-1">Horas Pagables Máx. por Directo</label>
                     <input
                       type="number"
                       step="0.5"
@@ -3828,20 +4385,41 @@ export default function SuperAdminDashboard() {
                       placeholder="0 = Sin límite"
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-slate-500">Tope máx de horas (0 = sin límite)</span>
+                    <span className="text-[10px] text-slate-500">Tope máx. pagable por entrega (0 = sin límite)</span>
                   </div>
                 </div>
 
-                {/* Multiplicador y cálculo de Directos Totales */}
-                {parseInt(newCampaign.target_evidences, 10) > 0 && (
-                  <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 flex items-center justify-between">
-                    <span>🎯 Total de Directos de la Campaña:</span>
-                    <span className="font-semibold text-white">
-                      {parseInt(newCampaign.target_evidences, 10)} directos/streamer × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
-                      <span className="text-amber-400 font-bold text-sm">
-                        {parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)} directos totales
-                      </span>
-                    </span>
+                {/* Multiplicador y cálculo de Directos y Horas Pagables Totales */}
+                {(parseInt(newCampaign.target_evidences, 10) > 0 || parseFloat(newCampaign.target_hours) > 0) && (
+                  <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 space-y-1.5">
+                    {parseInt(newCampaign.target_evidences, 10) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>🎯 Total de Directos de la Campaña:</span>
+                        <span className="font-semibold text-white">
+                          {parseInt(newCampaign.target_evidences, 10)} directos × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
+                          <span className="text-amber-400 font-bold">
+                            {parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)} directos totales
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {parseFloat(newCampaign.target_hours) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>⏱️ Total Horas Pagables:</span>
+                        {parseInt(newCampaign.target_evidences, 10) > 0 ? (
+                          <span className="font-semibold text-white">
+                            {parseFloat(newCampaign.target_hours)}h × {parseInt(newCampaign.target_evidences, 10)} entregas × {Math.max(1, (newCampaign.creator_ids || []).length)} streamer(s) ={' '}
+                            <span className="text-emerald-400 font-bold">
+                              {(parseFloat(newCampaign.target_hours) * parseInt(newCampaign.target_evidences, 10) * Math.max(1, (newCampaign.creator_ids || []).length)).toFixed(1)}h pagables
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400 font-bold">
+                            Máx. {parseFloat(newCampaign.target_hours)}h pagables por entrega
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4051,7 +4629,7 @@ export default function SuperAdminDashboard() {
                     <span className="text-[10px] text-slate-500">Meta que debe entregar CADA streamer (0 = sin límite)</span>
                   </div>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Horas Directo Objetivo / Límite</label>
+                    <label className="block text-slate-300 font-bold mb-1">Horas Pagables Máx. por Directo</label>
                     <input
                       type="number"
                       step="0.5"
@@ -4061,20 +4639,41 @@ export default function SuperAdminDashboard() {
                       placeholder="0 = Sin límite"
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-slate-500">Tope máx de horas (0 = sin límite)</span>
+                    <span className="text-[10px] text-slate-500">Tope máx. pagable por entrega (0 = sin límite)</span>
                   </div>
                 </div>
 
-                {/* Multiplicador y cálculo de Directos Totales */}
-                {parseInt(editingCampaign.target_evidences, 10) > 0 && (
-                  <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 flex items-center justify-between">
-                    <span>🎯 Total de Directos de la Campaña:</span>
-                    <span className="font-semibold text-white">
-                      {parseInt(editingCampaign.target_evidences, 10)} directos/streamer × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
-                      <span className="text-amber-400 font-bold text-sm">
-                        {parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)} directos totales
-                      </span>
-                    </span>
+                {/* Multiplicador y cálculo de Directos y Horas Pagables Totales */}
+                {(parseInt(editingCampaign.target_evidences, 10) > 0 || parseFloat(editingCampaign.target_hours) > 0) && (
+                  <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-xs text-indigo-300 space-y-1.5">
+                    {parseInt(editingCampaign.target_evidences, 10) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>🎯 Total de Directos de la Campaña:</span>
+                        <span className="font-semibold text-white">
+                          {parseInt(editingCampaign.target_evidences, 10)} directos × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
+                          <span className="text-amber-400 font-bold">
+                            {parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)} directos totales
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {parseFloat(editingCampaign.target_hours) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>⏱️ Total Horas Pagables:</span>
+                        {parseInt(editingCampaign.target_evidences, 10) > 0 ? (
+                          <span className="font-semibold text-white">
+                            {parseFloat(editingCampaign.target_hours)}h × {parseInt(editingCampaign.target_evidences, 10)} entregas × {Math.max(1, editingCampaign.creators_count || 1)} streamer(s) ={' '}
+                            <span className="text-emerald-400 font-bold">
+                              {(parseFloat(editingCampaign.target_hours) * parseInt(editingCampaign.target_evidences, 10) * Math.max(1, editingCampaign.creators_count || 1)).toFixed(1)}h pagables
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400 font-bold">
+                            Máx. {parseFloat(editingCampaign.target_hours)}h pagables por entrega
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4191,8 +4790,18 @@ export default function SuperAdminDashboard() {
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Horas Auditadas:</span>
-                <span className="text-white font-semibold">{((selectedEvidenceForPay.duration_minutes || 0) / 60).toFixed(1)} horas ({selectedEvidenceForPay.platform})</span>
+                <span className="text-white font-semibold">
+                  {((selectedEvidenceForPay.duration_minutes || 0) / 60).toFixed(1)} horas ({selectedEvidenceForPay.platform})
+                </span>
               </div>
+              {selectedEvidenceForPay.is_hours_capped && (
+                <div className="flex justify-between text-amber-400">
+                  <span>Horas Pagables (Tope campaña):</span>
+                  <span className="font-bold">
+                    {selectedEvidenceForPay.payable_hours}h máx. de {selectedEvidenceForPay.max_hours_per_delivery}h/entrega
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-400">Audiencia Total:</span>
                 <span className="text-emerald-400 font-semibold">{selectedEvidenceForPay.total_views} views</span>

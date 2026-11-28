@@ -57,11 +57,19 @@ function initSchema() {
       user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       alias TEXT NOT NULL,
       avatar_url TEXT,
+      banner_url TEXT,
       bio TEXT,
       games TEXT DEFAULT '["Metin2"]',
       platforms TEXT DEFAULT '["Twitch"]',
       social_links TEXT DEFAULT '{}',
       is_available INTEGER DEFAULT 1,
+      total_followers TEXT DEFAULT '0',
+      stream_days TEXT DEFAULT 'Mon, Tue, Wed, Thu, Fri',
+      stream_start_time TEXT DEFAULT '18:00',
+      stream_end_time TEXT DEFAULT '23:00',
+      pricing_estimate TEXT DEFAULT '$150 - $300 USD',
+      stream_style TEXT DEFAULT 'Técnico y Dinámico',
+      campaign_preferences TEXT DEFAULT 'Aperturas, Torneos PvP',
       -- DATOS PRIVADOS (Solo Super Admin)
       hourly_rate_internal REAL DEFAULT 0,
       fixed_rate_internal REAL DEFAULT 0,
@@ -82,6 +90,8 @@ function initSchema() {
       budget REAL DEFAULT 0,
       logo_url TEXT,
       website_url TEXT,
+      allow_referrals INTEGER NOT NULL DEFAULT 0,
+      referral_upload_day TEXT,
       notes TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -162,6 +172,10 @@ function initSchema() {
       avg_viewers INTEGER DEFAULT 0,
       peak_viewers INTEGER DEFAULT 0,
       total_views INTEGER DEFAULT 0,
+      likes_count INTEGER DEFAULT 0,
+      comments_count INTEGER DEFAULT 0,
+      shares_count INTEGER DEFAULT 0,
+      chat_participants INTEGER DEFAULT 0,
       evidence_screenshots TEXT DEFAULT '[]',
       creator_notes TEXT,
       internal_notes TEXT,
@@ -256,6 +270,28 @@ function initSchema() {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- Proyecciones Guardadas de Presupuesto de Campaña
+    CREATE TABLE IF NOT EXISTS campaign_budget_projections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id INTEGER UNIQUE NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+      max_hours_per_delivery REAL DEFAULT 0,
+      deliveries_per_streamer INTEGER DEFAULT 0,
+      use_custom_simulation INTEGER DEFAULT 0,
+      sim_streamers_count INTEGER DEFAULT 1,
+      sim_hourly_rate REAL DEFAULT 0,
+      streamer_rates_json TEXT DEFAULT '{}',
+      pm_mode TEXT DEFAULT 'fixed' CHECK(pm_mode IN ('fixed', 'percent')),
+      pm_value REAL DEFAULT 0,
+      total_projected_hours REAL DEFAULT 0,
+      total_streamers_cost REAL DEFAULT 0,
+      pm_cost REAL DEFAULT 0,
+      total_projected_cost REAL DEFAULT 0,
+      notes TEXT,
+      updated_by_user_id INTEGER REFERENCES users(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     -- Configuraciones del Sistema
     CREATE TABLE IF NOT EXISTS system_settings (
       key TEXT PRIMARY KEY,
@@ -264,14 +300,45 @@ function initSchema() {
     );
   `);
 
-  // Migration: Ensure budget column exists in servers
+  // Migration: Ensure budget and referral settings columns exist in servers
   try {
     const srvCols = db.prepare('PRAGMA table_info(servers)').all();
     if (srvCols && !srvCols.some(c => c.name === 'budget')) {
       db.exec('ALTER TABLE servers ADD COLUMN budget REAL DEFAULT 0;');
     }
+    if (srvCols && !srvCols.some(c => c.name === 'allow_referrals')) {
+      db.exec('ALTER TABLE servers ADD COLUMN allow_referrals INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (srvCols && !srvCols.some(c => c.name === 'referral_upload_day')) {
+      db.exec('ALTER TABLE servers ADD COLUMN referral_upload_day TEXT;');
+    }
   } catch (err) {
-    console.error('[DB Migration error for servers.budget]:', err.message);
+    console.error('[DB Migration error for servers]:', err.message);
+  }
+
+  // Migration: Ensure referral_reports table exists
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS referral_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        referral_code TEXT NOT NULL,
+        referrals_count INTEGER NOT NULL DEFAULT 0,
+        evidence_url TEXT,
+        evidence_filename TEXT,
+        notes TEXT,
+        status TEXT NOT NULL DEFAULT 'uploaded' CHECK(status IN ('pending', 'uploaded', 'verified', 'rejected')),
+        verified_by_user_id INTEGER REFERENCES users(id),
+        verified_at DATETIME,
+        review_notes TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+  } catch (err) {
+    console.error('[DB Migration error for referral_reports]:', err.message);
   }
 
   // Migration: Ensure server_pms table exists and migrate existing servers.pm_user_id
@@ -342,6 +409,28 @@ function initSchema() {
     console.error('[DB Migration error for contract_id/campaign_id]:', err.message);
   }
 
+  // Migration: Ensure extended public profile columns exist in creator_profiles
+  try {
+    const cpCols = db.prepare('PRAGMA table_info(creator_profiles)').all();
+    const cpMigrations = [
+      ['banner_url', 'TEXT'],
+      ['total_followers', "TEXT DEFAULT '0'"],
+      ['stream_days', "TEXT DEFAULT 'Mon, Tue, Wed, Thu, Fri'"],
+      ['stream_start_time', "TEXT DEFAULT '18:00'"],
+      ['stream_end_time', "TEXT DEFAULT '23:00'"],
+      ['pricing_estimate', "TEXT DEFAULT '$150 - $300 USD'"],
+      ['stream_style', "TEXT DEFAULT 'Técnico y Dinámico'"],
+      ['campaign_preferences', "TEXT DEFAULT 'Aperturas, Torneos PvP'"]
+    ];
+    for (const [colName, colDef] of cpMigrations) {
+      if (cpCols && !cpCols.some(c => c.name === colName)) {
+        db.exec(`ALTER TABLE creator_profiles ADD COLUMN ${colName} ${colDef};`);
+      }
+    }
+  } catch (err) {
+    console.error('[DB Migration error for creator_profiles]:', err.message);
+  }
+
   // Migration: Ensure username column exists in users
   try {
     const columns = db.prepare('PRAGMA table_info(users)').all();
@@ -350,6 +439,24 @@ function initSchema() {
     }
   } catch (err) {
     console.error('[DB Migration error]:', err.message);
+  }
+
+  // Migration: Ensure extended engagement columns exist in activity_evidences
+  try {
+    const aeCols = db.prepare('PRAGMA table_info(activity_evidences)').all();
+    const aeMigrations = [
+      ['likes_count', 'INTEGER DEFAULT 0'],
+      ['comments_count', 'INTEGER DEFAULT 0'],
+      ['shares_count', 'INTEGER DEFAULT 0'],
+      ['chat_participants', 'INTEGER DEFAULT 0']
+    ];
+    for (const [colName, colDef] of aeMigrations) {
+      if (aeCols && !aeCols.some(c => c.name === colName)) {
+        db.exec(`ALTER TABLE activity_evidences ADD COLUMN ${colName} ${colDef};`);
+      }
+    }
+  } catch (err) {
+    console.error('[DB Migration error for activity_evidences engagement cols]:', err.message);
   }
 
   // Migration: Ensure activity_evidences supports 'paid' status and payment columns

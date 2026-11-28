@@ -1,18 +1,37 @@
 import React, { useState, useEffect } from 'react';
 import DashboardLayout from '../../components/DashboardLayout';
 import GroupedCampaignsView from '../../components/GroupedCampaignsView';
+import CreatorReferralsPanel from '../../components/CreatorReferralsPanel';
+import { isImageUrl } from '../../utils/fileHelpers';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Target, FileCheck, BarChart3, Users, CheckCircle2, Clock, 
-  XCircle, Send, ExternalLink, AlertCircle, Save, Sparkles, Image as ImageIcon, Plus, Trash2, DollarSign 
+  XCircle, Send, ExternalLink, AlertCircle, Save, Sparkles, Image as ImageIcon, Plus, Trash2, DollarSign, Upload, Link2 
 } from 'lucide-react';
 
+function parseGamesInput(rawGames) {
+  if (!rawGames) return 'Metin2';
+  if (Array.isArray(rawGames)) return rawGames.join(', ');
+  if (typeof rawGames === 'string') {
+    const trimmed = rawGames.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return parsed.join(', ');
+      } catch (e) {}
+    }
+    return trimmed;
+  }
+  return 'Metin2';
+}
+
 export default function CreatorDashboard() {
-  const { token, user } = useAuth();
+  const { token, user, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState('profile'); // Enfocado en Profile
   const [metrics, setMetrics] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
   const [evidences, setEvidences] = useState([]);
+  const [referralReports, setReferralReports] = useState([]);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -20,13 +39,17 @@ export default function CreatorDashboard() {
   const [newEvidence, setNewEvidence] = useState({
     campaign_id: '',
     type: 'stream',
-    platform: 'Twitch',
+    platform: 'TikTok',
     content_url: '',
     activity_date: new Date().toISOString().split('T')[0],
     duration_minutes: 120,
     avg_viewers: 0,
     peak_viewers: 0,
     total_views: 0,
+    likes_count: 0,
+    comments_count: 0,
+    shares_count: 0,
+    chat_participants: 0,
     creator_notes: ''
   });
 
@@ -54,21 +77,22 @@ export default function CreatorDashboard() {
     pricing_estimate: '$150 - $300 USD',
     stream_style: 'Técnico y Dinámico',
     campaign_preferences: 'Aperturas de servidores, Torneos PvP',
-    total_followers: '45.2K',
-    avg_viewers: '1,250',
-    avg_duration: '4.5 hrs'
+    total_followers: '0'
   });
   const [profileSaved, setProfileSaved] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarFeedback, setAvatarFeedback] = useState(null);
 
   const fetchData = async () => {
     setLoading(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [mRes, cRes, eRes, pRes] = await Promise.all([
+      const [mRes, cRes, eRes, pRes, rRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/campaigns', { headers }),
         fetch('/api/evidences', { headers }),
-        fetch('/api/auth/me', { headers })
+        fetch('/api/auth/me', { headers }),
+        fetch('/api/referrals', { headers })
       ]);
 
       if (mRes.ok) setMetrics(await mRes.json());
@@ -80,6 +104,7 @@ export default function CreatorDashboard() {
         }
       }
       if (eRes.ok) setEvidences(await eRes.json());
+      if (rRes && rRes.ok) setReferralReports(await rRes.json());
       if (pRes.ok) {
         const uData = await pRes.json();
         if (uData.user && uData.user.creator_profile) {
@@ -102,13 +127,11 @@ export default function CreatorDashboard() {
             stream_days: cp.stream_days || 'Mon, Tue, Wed, Thu, Fri',
             stream_start_time: cp.stream_start_time || '18:00',
             stream_end_time: cp.stream_end_time || '23:00',
-            games: cp.games || 'Metin2',
+            games: parseGamesInput(cp.games),
             pricing_estimate: cp.pricing_estimate || '$150 - $300 USD',
             stream_style: cp.stream_style || 'Técnico y Dinámico',
             campaign_preferences: cp.campaign_preferences || 'Aperturas, Torneos PvP',
-            total_followers: cp.total_followers || '45.2K',
-            avg_viewers: cp.avg_viewers || '1,250',
-            avg_duration: cp.avg_duration || '4.5 hrs'
+            total_followers: cp.total_followers ?? '0'
           });
         }
       }
@@ -123,6 +146,25 @@ export default function CreatorDashboard() {
     fetchData();
   }, [token]);
 
+  const selectedSubmitCampaign = campaigns.find(c => String(c.id) === String(newEvidence.campaign_id)) || null;
+  const isVideoOrAd = newEvidence.type === 'video' || newEvidence.type === 'post';
+  const availablePlatforms = isVideoOrAd
+    ? ['TikTok', 'YouTube']
+    : ['TikTok', 'Twitch', 'Kick', 'YouTube'];
+
+  const handleEvidenceTypeChange = (nextType) => {
+    const nextIsVideoOrAd = nextType === 'video' || nextType === 'post';
+    const nextPlatforms = nextIsVideoOrAd ? ['TikTok', 'YouTube'] : ['TikTok', 'Twitch', 'Kick', 'YouTube'];
+    setNewEvidence(prev => ({
+      ...prev,
+      type: nextType,
+      platform: nextPlatforms.includes(prev.platform) ? prev.platform : 'TikTok'
+    }));
+    if (nextIsVideoOrAd) {
+      setEvidenceFile(null);
+    }
+  };
+
   const handleSubmitEvidence = async (e) => {
     e.preventDefault();
     try {
@@ -132,13 +174,17 @@ export default function CreatorDashboard() {
       formData.append('platform', newEvidence.platform);
       formData.append('content_url', newEvidence.content_url);
       formData.append('activity_date', newEvidence.activity_date);
-      formData.append('duration_minutes', newEvidence.duration_minutes);
-      formData.append('avg_viewers', newEvidence.avg_viewers);
-      formData.append('peak_viewers', newEvidence.peak_viewers);
-      formData.append('total_views', newEvidence.total_views);
-      formData.append('creator_notes', newEvidence.creator_notes);
+      formData.append('duration_minutes', isVideoOrAd ? 0 : newEvidence.duration_minutes);
+      formData.append('avg_viewers', isVideoOrAd ? 0 : newEvidence.avg_viewers);
+      formData.append('peak_viewers', isVideoOrAd ? 0 : newEvidence.peak_viewers);
+      formData.append('total_views', isVideoOrAd ? 0 : newEvidence.total_views);
+      formData.append('likes_count', isVideoOrAd ? 0 : newEvidence.likes_count);
+      formData.append('comments_count', isVideoOrAd ? 0 : newEvidence.comments_count);
+      formData.append('shares_count', isVideoOrAd ? 0 : newEvidence.shares_count);
+      formData.append('chat_participants', isVideoOrAd ? 0 : newEvidence.chat_participants);
+      formData.append('creator_notes', isVideoOrAd ? '' : newEvidence.creator_notes);
 
-      if (evidenceFile) {
+      if (!isVideoOrAd && evidenceFile) {
         formData.append('evidence_image', evidenceFile);
       }
 
@@ -157,6 +203,10 @@ export default function CreatorDashboard() {
           avg_viewers: 0,
           peak_viewers: 0,
           total_views: 0,
+          likes_count: 0,
+          comments_count: 0,
+          shares_count: 0,
+          chat_participants: 0,
           creator_notes: ''
         }));
         setEvidenceFile(null);
@@ -168,6 +218,48 @@ export default function CreatorDashboard() {
       }
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !profile) return;
+    setAvatarUploading(true);
+    setAvatarFeedback(null);
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const uploadRes = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData
+      });
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok || !uploadData.url) {
+        throw new Error(uploadData.error || 'No se pudo subir la foto de perfil.');
+      }
+
+      const saveRes = await fetch(`/api/creators/${profile.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ avatar_url: uploadData.url })
+      });
+      if (!saveRes.ok) {
+        const errData = await saveRes.json().catch(() => ({}));
+        throw new Error(errData.error || 'Error al guardar la foto de perfil.');
+      }
+
+      setEditProfile(prev => ({ ...prev, avatar_url: uploadData.url }));
+      setProfile(prev => prev ? { ...prev, avatar_url: uploadData.url } : prev);
+      setAvatarFeedback({ type: 'success', text: 'Foto de perfil actualizada.' });
+      await refreshUser?.();
+      setTimeout(() => setAvatarFeedback(null), 3000);
+    } catch (err) {
+      console.error(err);
+      setAvatarFeedback({ type: 'error', text: err.message || 'Error al subir imagen.' });
+    } finally {
+      setAvatarUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -184,6 +276,7 @@ export default function CreatorDashboard() {
           is_available: editProfile.is_available,
           banner_url: editProfile.banner_url,
           avatar_url: editProfile.avatar_url,
+          total_followers: editProfile.total_followers,
           stream_days: editProfile.stream_days,
           stream_start_time: editProfile.stream_start_time,
           stream_end_time: editProfile.stream_end_time,
@@ -203,7 +296,7 @@ export default function CreatorDashboard() {
       });
       if (res.ok) {
         setProfileSaved(true);
-        fetchData();
+        await Promise.all([fetchData(), refreshUser?.()]);
         setTimeout(() => setProfileSaved(false), 3000);
       }
     } catch (err) {
@@ -245,7 +338,7 @@ export default function CreatorDashboard() {
 
       {/* Tab: Registrar Actividad */}
       {activeTab === 'submit' && (
-        <div className="max-w-2xl mx-auto space-y-6">
+        <div className="max-w-3xl mx-auto space-y-6">
           <div className="text-center sm:text-left">
             <h3 className="text-lg font-bold text-white font-heading">Registrar Nueva Actividad / Directo</h3>
             <p className="text-xs text-slate-400">Sube tus evidencias y métricas para que el Promoter Manager las audite.</p>
@@ -261,168 +354,327 @@ export default function CreatorDashboard() {
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl">
             <form onSubmit={handleSubmitEvidence} className="space-y-4 text-xs">
               <div>
-                <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+                <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
                   Campaña y Servidor
                 </label>
                 <select
                   required
                   value={newEvidence.campaign_id}
                   onChange={e => setNewEvidence({ ...newEvidence, campaign_id: e.target.value })}
-                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                  className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
                 >
                   <option value="">-- Selecciona Campaña --</option>
                   {campaigns.map(c => (
-                    <option key={c.id} value={c.id}>{c.name} ({c.server_name})</option>
+                    <option key={c.id} value={c.id}>{c.name} ({c.server_name}){c.server_allow_referrals ? ' • Referidos' : ''}</option>
                   ))}
                 </select>
+                {selectedSubmitCampaign?.server_allow_referrals && (
+                  <p className="mt-1.5 text-[11px] text-emerald-400 flex items-center gap-1.5 font-medium">
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Este servidor tiene referidos habilitados ({selectedSubmitCampaign.server_referral_upload_day}). Completa tu reporte en la sección inferior.</span>
+                  </p>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col justify-end">
+                  <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
                     Tipo de Contenido
                   </label>
                   <select
                     value={newEvidence.type}
-                    onChange={e => setNewEvidence({ ...newEvidence, type: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                    onChange={e => handleEvidenceTypeChange(e.target.value)}
+                    className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
                   >
                     <option value="stream">Transmisión en Vivo (Stream)</option>
                     <option value="video">Video Publicado</option>
-                    <option value="post">Publicación / Reel</option>
+                    <option value="post">Publicidad / Publicación</option>
                     <option value="event">Cobertura de Torneo / Evento</option>
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+                <div className="flex flex-col justify-end">
+                  <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
                     Plataforma
                   </label>
                   <select
                     value={newEvidence.platform}
                     onChange={e => setNewEvidence({ ...newEvidence, platform: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                    className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
                   >
-                    <option value="Twitch">Twitch</option>
-                    <option value="YouTube">YouTube</option>
-                    <option value="TikTok">TikTok</option>
-                    <option value="Kick">Kick</option>
+                    {availablePlatforms.map(plat => (
+                      <option key={plat} value={plat}>{plat}</option>
+                    ))}
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">
-                  Enlace del VOD / Video (URL pública)
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={newEvidence.content_url}
-                  onChange={e => setNewEvidence({ ...newEvidence, content_url: e.target.value })}
-                  placeholder="https://twitch.tv/videos/... o https://youtube.com/watch?v=..."
-                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs font-mono"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">Fecha</label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-2 flex flex-col justify-end">
+                  <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+                    {isVideoOrAd
+                      ? `Link de ${newEvidence.type === 'post' ? 'la Publicidad' : 'Video'} (${newEvidence.platform})`
+                      : 'Enlace del Directo / VOD (URL pública)'}
+                  </label>
+                  <input
+                    type="url"
+                    required
+                    value={newEvidence.content_url}
+                    onChange={e => setNewEvidence({ ...newEvidence, content_url: e.target.value })}
+                    placeholder={
+                      isVideoOrAd
+                        ? (newEvidence.platform === 'TikTok' ? 'https://www.tiktok.com/@usuario/video/...' : 'https://www.youtube.com/watch?v=...')
+                        : (newEvidence.platform === 'TikTok'
+                          ? 'https://www.tiktok.com/@usuario/live...'
+                          : newEvidence.platform === 'Kick'
+                          ? 'https://kick.com/usuario/videos/...'
+                          : newEvidence.platform === 'YouTube'
+                          ? 'https://www.youtube.com/watch?v=...'
+                          : 'https://twitch.tv/videos/...')
+                    }
+                    className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs font-mono"
+                  />
+                </div>
+                <div className="flex flex-col justify-end">
+                  <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+                    {isVideoOrAd ? 'Fecha de Publicación' : 'Fecha'}
+                  </label>
                   <input
                     type="date"
                     required
                     value={newEvidence.activity_date}
                     onChange={e => setNewEvidence({ ...newEvidence, activity_date: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">Minutos</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={newEvidence.duration_minutes}
-                    onChange={e => setNewEvidence({ ...newEvidence, duration_minutes: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">Media Viewers</label>
-                  <input
-                    type="number"
-                    value={newEvidence.avg_viewers}
-                    onChange={e => setNewEvidence({ ...newEvidence, avg_viewers: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">Pico Viewers</label>
-                  <input
-                    type="number"
-                    value={newEvidence.peak_viewers}
-                    onChange={e => setNewEvidence({ ...newEvidence, peak_viewers: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                    className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <ImageIcon className="w-4 h-4 text-amber-400" />
-                    <span>Adjuntar Foto / Captura del Directo (Evidencia)</span>
-                  </span>
-                  {evidenceFile && (
-                    <span className="text-[10px] text-emerald-400 font-semibold">Foto seleccionada</span>
-                  )}
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={e => setEvidenceFile(e.target.files && e.target.files[0] ? e.target.files[0] : null)}
-                  className="w-full p-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-300 file:mr-4 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-500 file:text-slate-950 hover:file:bg-amber-400 text-xs cursor-pointer"
-                />
-                {evidenceFile && (
-                  <div className="mt-2 flex items-center gap-3 p-2 bg-slate-950/80 rounded-xl border border-slate-800">
-                    <img
-                      src={URL.createObjectURL(evidenceFile)}
-                      alt="Vista previa"
-                      className="w-16 h-12 object-cover rounded-lg border border-amber-500/30"
-                    />
-                    <div className="flex-1 text-xs text-slate-300 truncate">
-                      <div className="font-semibold truncate">{evidenceFile.name}</div>
-                      <div className="text-[10px] text-slate-500">{(evidenceFile.size / 1024).toFixed(1)} KB</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setEvidenceFile(null)}
-                      className="text-red-400 hover:text-red-300 p-1 text-xs"
-                      title="Quitar foto"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+              {!isVideoOrAd && (
+                <>
+                  <div className="p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-4">
+                    {newEvidence.platform === 'TikTok' ? (
+                      <>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Duración Stream (min)
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              required
+                              value={newEvidence.duration_minutes}
+                              onChange={e => setNewEvidence({ ...newEvidence, duration_minutes: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Total Visualizaciones
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.total_views}
+                              onChange={e => setNewEvidence({ ...newEvidence, total_views: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Pico de Espectadores
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.peak_viewers}
+                              onChange={e => setNewEvidence({ ...newEvidence, peak_viewers: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Media de Espectadores
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.avg_viewers}
+                              onChange={e => setNewEvidence({ ...newEvidence, avg_viewers: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Comentarios
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.comments_count}
+                              onChange={e => setNewEvidence({ ...newEvidence, comments_count: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Likes
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.likes_count}
+                              onChange={e => setNewEvidence({ ...newEvidence, likes_count: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Compartidos
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.shares_count}
+                              onChange={e => setNewEvidence({ ...newEvidence, shares_count: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Duración del Stream (min)
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              required
+                              value={newEvidence.duration_minutes}
+                              onChange={e => setNewEvidence({ ...newEvidence, duration_minutes: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Total Visualizaciones
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.total_views}
+                              onChange={e => setNewEvidence({ ...newEvidence, total_views: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Max de Espectadores
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.peak_viewers}
+                              onChange={e => setNewEvidence({ ...newEvidence, peak_viewers: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Promedio de Espectadores
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.avg_viewers}
+                              onChange={e => setNewEvidence({ ...newEvidence, avg_viewers: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 leading-tight">
+                              Participantes de Chat
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={newEvidence.chat_participants}
+                              onChange={e => setNewEvidence({ ...newEvidence, chat_participants: e.target.value })}
+                              className="w-full h-10 px-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
-                )}
-              </div>
 
-              <div>
-                <label className="block text-slate-300 font-bold uppercase tracking-wider mb-1.5">
-                  Comentarios o Resumen de la Transmisión
-                </label>
-                <textarea
-                  rows={3}
-                  value={newEvidence.creator_notes}
-                  onChange={e => setNewEvidence({ ...newEvidence, creator_notes: e.target.value })}
-                  placeholder="Ej. Apertura de servidor, leveo en desierto, participación en guerra de gremios..."
-                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
-                />
-              </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <ImageIcon className="w-4 h-4 text-amber-400" />
+                        <span>Foto Adjunta / Captura del Directo (Evidencia)</span>
+                      </span>
+                      {evidenceFile && (
+                        <span className="text-[10px] text-emerald-400 font-semibold">Foto seleccionada</span>
+                      )}
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={e => setEvidenceFile(e.target.files && e.target.files[0] ? e.target.files[0] : null)}
+                      className="w-full p-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-300 file:mr-4 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-500 file:text-slate-950 hover:file:bg-amber-400 text-xs cursor-pointer"
+                    />
+                    {evidenceFile && (
+                      <div className="mt-2 flex items-center gap-3 p-2 bg-slate-950/80 rounded-xl border border-slate-800">
+                        <img
+                          src={URL.createObjectURL(evidenceFile)}
+                          alt="Vista previa"
+                          className="w-16 h-12 object-cover rounded-lg border border-amber-500/30"
+                        />
+                        <div className="flex-1 text-xs text-slate-300 truncate">
+                          <div className="font-semibold truncate">{evidenceFile.name}</div>
+                          <div className="text-[10px] text-slate-500">{(evidenceFile.size / 1024).toFixed(1)} KB</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEvidenceFile(null)}
+                          className="text-red-400 hover:text-red-300 p-1 text-xs"
+                          title="Quitar foto"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wider mb-1.5">
+                      Comentarios o Resumen de la Transmisión
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={newEvidence.creator_notes}
+                      onChange={e => setNewEvidence({ ...newEvidence, creator_notes: e.target.value })}
+                      placeholder="Ej. Apertura de servidor, leveo en desierto, participación en guerra de gremios..."
+                      className="w-full p-3 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500 text-xs"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2"
+                  className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>Enviar Evidencia para Auditoría</span>
@@ -430,6 +682,17 @@ export default function CreatorDashboard() {
               </div>
             </form>
           </div>
+
+          {/* Apartado Condicional: Subida de Referidos (Solo en campañas de servidores habilitados) */}
+          {selectedSubmitCampaign?.server_allow_referrals && (
+            <CreatorReferralsPanel
+              campaign={selectedSubmitCampaign}
+              token={token}
+              reports={referralReports}
+              onSubmitted={fetchData}
+              onPreviewImage={setImageModalUrl}
+            />
+          )}
         </div>
       )}
 
@@ -447,7 +710,9 @@ export default function CreatorDashboard() {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <span className="text-xs font-bold text-amber-400">{ev.campaign_name} ({ev.server_name})</span>
-                    <h4 className="text-sm font-semibold text-white mt-0.5">{ev.platform} — {(ev.duration_minutes / 60).toFixed(1)} horas</h4>
+                    <h4 className="text-sm font-semibold text-white mt-0.5">
+                      {ev.platform} — {ev.type === 'video' ? 'Video Publicado' : ev.type === 'post' ? 'Publicidad / Publicación' : `${(ev.duration_minutes / 60).toFixed(1)} horas`}
+                    </h4>
                   </div>
                   <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase ${
                     ev.status === 'paid'
@@ -518,16 +783,98 @@ export default function CreatorDashboard() {
                   );
                 })()}
 
+                {ev.type !== 'video' && ev.type !== 'post' && (
+                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-300 pt-1">
+                    <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">Visualizaciones: <strong className="text-emerald-400">{ev.total_views || 0}</strong></span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">{ev.platform === 'TikTok' ? 'Pico' : 'Max'} Viewers: <strong className="text-orange-400">{ev.peak_viewers || 0}</strong></span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">{ev.platform === 'TikTok' ? 'Media' : 'Promedio'}: <strong className="text-white">{ev.avg_viewers || 0}</strong></span>
+                    {ev.is_hours_capped && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-400">
+                        Horas Pagables: <strong>{ev.payable_hours}h</strong> (tope {ev.max_hours_per_delivery}h/entrega)
+                      </span>
+                    )}
+                    {ev.platform === 'TikTok' ? (
+                      <>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">Likes: <strong className="text-pink-400">{ev.likes_count || 0}</strong></span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">Comentarios: <strong className="text-sky-400">{ev.comments_count || 0}</strong></span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">Compartidos: <strong className="text-amber-400">{ev.shares_count || 0}</strong></span>
+                      </>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800">Participantes Chat: <strong className="text-sky-400">{ev.chat_participants || 0}</strong></span>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-slate-800/60">
-                  <span>Fecha: {ev.activity_date} | Media: {ev.avg_viewers} viewers</span>
+                  <span>
+                    {ev.type === 'video' || ev.type === 'post'
+                      ? `Fecha de Publicación: ${ev.activity_date}`
+                      : `Fecha: ${ev.activity_date} | Duración: ${ev.duration_minutes} min`}
+                  </span>
                   <a href={ev.content_url} target="_blank" rel="noreferrer" className="text-amber-400 hover:underline flex items-center gap-1 font-mono">
-                    <span>Ver VOD</span>
+                    <span>{ev.type === 'video' || ev.type === 'post' ? 'Ver Enlace' : 'Ver VOD'}</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
               </div>
             ))}
           </div>
+
+          {referralReports.length > 0 && (
+            <div className="pt-4 space-y-3">
+              <div>
+                <h4 className="text-sm font-bold text-white font-heading flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-emerald-400" />
+                  <span>Historial de Reportes de Referidos ({referralReports.length})</span>
+                </h4>
+                <p className="text-xs text-slate-400">Seguimiento de códigos y totales reportados en campañas con referidos activos.</p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                {referralReports.map(rep => (
+                  <div key={rep.id} className="p-4 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-amber-400">{rep.campaign_name} ({rep.server_name})</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-white">{rep.referral_code}</span>
+                        <span className="text-slate-500">•</span>
+                        <span className="text-emerald-400 font-bold">{rep.referrals_count} referidos</span>
+                      </div>
+                      {rep.review_notes && <div className="text-[11px] text-slate-400">Nota revisión: {rep.review_notes}</div>}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {rep.evidence_url && (
+                        isImageUrl(rep.evidence_url) ? (
+                          <button
+                            type="button"
+                            onClick={() => setImageModalUrl(rep.evidence_url)}
+                            className="text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            <span>Ver captura</span>
+                          </button>
+                        ) : (
+                          <a href={rep.evidence_url} target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline flex items-center gap-1">
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Archivo</span>
+                          </a>
+                        )
+                      )}
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
+                        rep.status === 'verified'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : rep.status === 'rejected'
+                            ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                            : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                      }`}>
+                        {rep.status === 'verified' ? 'Verificado' : rep.status === 'rejected' ? 'Rechazado' : 'Subido'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -571,11 +918,55 @@ export default function CreatorDashboard() {
                 {/* 1.1 Header & Avatar */}
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                   <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-2">1. Header & Avatar</h4>
+                  <div className="flex items-center gap-3.5 p-3 bg-slate-950/70 border border-slate-800 rounded-xl">
+                    {editProfile.avatar_url ? (
+                      <img
+                        src={editProfile.avatar_url}
+                        alt={editProfile.alias || 'Avatar'}
+                        className="w-16 h-16 rounded-2xl object-cover border-2 border-amber-500/40 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-2xl bg-slate-900 border-2 border-dashed border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
+                        <ImageIcon className="w-6 h-6" />
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-200">Foto de Perfil</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${avatarUploading ? 'bg-slate-800 text-slate-400 cursor-wait' : 'bg-amber-500 hover:bg-amber-400 text-slate-950'}`}>
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{avatarUploading ? 'Subiendo...' : 'Subir Foto'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={avatarUploading}
+                            onChange={handleAvatarUpload}
+                            className="hidden"
+                          />
+                        </label>
+                        {editProfile.avatar_url && (
+                          <button
+                            type="button"
+                            onClick={() => setEditProfile(prev => ({ ...prev, avatar_url: '' }))}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-red-400 bg-slate-900 border border-slate-800 transition-colors cursor-pointer"
+                          >
+                            Quitar
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500">PNG, JPG o WEBP (máx. 10 MB)</p>
+                    </div>
+                  </div>
+                  {avatarFeedback && (
+                    <div className={`px-3 py-2 rounded-xl text-[11px] font-medium border ${avatarFeedback.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' : 'bg-red-500/10 border-red-500/30 text-red-400'}`}>
+                      {avatarFeedback.text}
+                    </div>
+                  )}
                   <div>
                     <label className="block text-slate-300 font-semibold mb-1">URL Imagen Avatar</label>
                     <input
-                      type="url"
-                      placeholder="https://..."
+                      type="text"
+                      placeholder="https://... o /uploads/..."
                       value={editProfile.avatar_url}
                       onChange={e => setEditProfile({ ...editProfile, avatar_url: e.target.value })}
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
@@ -584,7 +975,7 @@ export default function CreatorDashboard() {
                   <div>
                     <label className="block text-slate-300 font-semibold mb-1">URL Banner de Cabecera</label>
                     <input
-                      type="url"
+                      type="text"
                       placeholder="https://..."
                       value={editProfile.banner_url}
                       onChange={e => setEditProfile({ ...editProfile, banner_url: e.target.value })}
@@ -758,19 +1149,35 @@ export default function CreatorDashboard() {
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                   <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-2">7. Métricas de Audiencia</h4>
                   <div className="grid grid-cols-3 gap-2">
-                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-center">
-                      <span className="text-[10px] text-slate-500 block font-semibold">Seguidores</span>
-                      <span className="text-sm font-extrabold text-amber-400 mt-1 block">{editProfile.total_followers}</span>
+                    <div className="p-3 bg-slate-950 rounded-xl border border-amber-500/30 text-center flex flex-col justify-between">
+                      <label htmlFor="total-followers-input" className="text-[10px] text-slate-400 block font-semibold">
+                        Seguidores
+                      </label>
+                      <input
+                        id="total-followers-input"
+                        type="text"
+                        placeholder="Ej. 45.2K"
+                        value={editProfile.total_followers}
+                        onChange={e => setEditProfile({ ...editProfile, total_followers: e.target.value })}
+                        className="mt-1.5 w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-lg px-1.5 py-1 text-center text-sm font-extrabold text-amber-400 focus:outline-none"
+                      />
                     </div>
-                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-center">
+                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-center flex flex-col justify-between">
                       <span className="text-[10px] text-slate-500 block font-semibold">Media Viewers</span>
-                      <span className="text-sm font-extrabold text-emerald-400 mt-1 block">{editProfile.avg_viewers}</span>
+                      <span className="text-sm font-extrabold text-emerald-400 mt-1.5 block">
+                        {Number(metrics?.summary?.avg_viewers ?? profile?.avg_viewers ?? 0).toLocaleString()}
+                      </span>
                     </div>
-                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-center">
+                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-center flex flex-col justify-between">
                       <span className="text-[10px] text-slate-500 block font-semibold">Duración Prom.</span>
-                      <span className="text-sm font-extrabold text-orange-400 mt-1 block">{editProfile.avg_duration}</span>
+                      <span className="text-sm font-extrabold text-orange-400 mt-1.5 block">
+                        {Number(metrics?.summary?.avg_duration_hours ?? profile?.avg_duration_hours ?? 0).toFixed(1)} hrs
+                      </span>
                     </div>
                   </div>
+                  <p className="text-[10px] text-slate-500 leading-relaxed">
+                    Seguidores es editable. Media Viewers y Duración Prom. se calculan automáticamente con tus entregas validadas ({metrics?.summary?.validated_deliveries_count ?? profile?.validated_deliveries_count ?? 0}).
+                  </p>
                 </div>
 
                 {/* Gráficos de Crecimiento */}

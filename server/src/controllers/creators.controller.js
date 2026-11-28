@@ -17,11 +17,13 @@ function getPrivateCreators(req, res) {
       u.notes as user_notes,
       cp.alias,
       cp.avatar_url,
+      cp.banner_url,
       cp.bio,
       cp.games,
       cp.platforms,
       cp.social_links,
       cp.is_available,
+      cp.total_followers,
       cp.hourly_rate_internal,
       cp.fixed_rate_internal,
       cp.commission_percentage,
@@ -34,7 +36,8 @@ function getPrivateCreators(req, res) {
       (SELECT COUNT(ae.id) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status = 'rejected' AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as rejected_evidences,
       (SELECT COALESCE(SUM(ae.duration_minutes), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as total_minutes_streamed,
       (SELECT COALESCE(SUM(ae.total_views), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as total_views_accumulated,
-      (SELECT COALESCE(ROUND(AVG(ae.avg_viewers)), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as avg_viewers,
+      (SELECT COALESCE(ROUND(AVG(CASE WHEN ae.type = 'stream' OR ae.avg_viewers > 0 THEN ae.avg_viewers END)), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as avg_viewers,
+      (SELECT COALESCE(AVG(NULLIF(ae.duration_minutes, 0)), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as avg_duration_minutes,
       (SELECT COALESCE(MAX(ae.peak_viewers), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as peak_viewers
     FROM creator_profiles cp
     JOIN users u ON cp.user_id = u.id
@@ -106,7 +109,8 @@ function getPrivateCreators(req, res) {
       is_under_charge: isUnderCharge,
       assigned_servers: serverDetails,
       delivery_success_rate: successRate,
-      total_hours_streamed: (c.total_minutes_streamed / 60).toFixed(1)
+      total_hours_streamed: (c.total_minutes_streamed / 60).toFixed(1),
+      avg_duration_hours: Number(((c.avg_duration_minutes || 0) / 60).toFixed(1))
     };
 
     // Strip sensitive financials if user is NOT Super Admin
@@ -150,6 +154,10 @@ function getCreatorEvidences(req, res) {
       ae.avg_viewers,
       ae.peak_viewers,
       ae.total_views,
+      ae.likes_count,
+      ae.comments_count,
+      ae.shares_count,
+      ae.chat_participants,
       ae.evidence_screenshots,
       ae.creator_notes,
       ae.internal_notes,
@@ -232,7 +240,9 @@ function updateCreatorProfile(req, res) {
   }
 
   const {
-    alias, avatar_url, bio, games, platforms, social_links, is_available,
+    alias, avatar_url, banner_url, bio, games, platforms, social_links, is_available,
+    total_followers, stream_days, stream_start_time, stream_end_time,
+    pricing_estimate, stream_style, campaign_preferences,
     phone, notes,
     hourly_rate_internal, fixed_rate_internal, commission_percentage
   } = req.body;
@@ -241,11 +251,34 @@ function updateCreatorProfile(req, res) {
   let params = [];
 
   if (alias) { updateFields.push('alias = ?'); params.push(alias.trim()); }
-  if (avatar_url !== undefined) { updateFields.push('avatar_url = ?'); params.push(avatar_url); }
+  if (avatar_url !== undefined) { updateFields.push('avatar_url = ?'); params.push(avatar_url ? String(avatar_url).trim() : null); }
+  if (banner_url !== undefined) { updateFields.push('banner_url = ?'); params.push(banner_url ? String(banner_url).trim() : null); }
   if (bio !== undefined) { updateFields.push('bio = ?'); params.push(bio); }
-  if (games !== undefined) { 
-    updateFields.push('games = ?'); 
-    params.push(typeof games === 'string' ? games : JSON.stringify(games)); 
+  if (total_followers !== undefined) {
+    const cleanFollowers = String(total_followers).trim();
+    updateFields.push('total_followers = ?');
+    params.push(cleanFollowers || '0');
+  }
+  if (stream_days !== undefined) { updateFields.push('stream_days = ?'); params.push(stream_days); }
+  if (stream_start_time !== undefined) { updateFields.push('stream_start_time = ?'); params.push(stream_start_time); }
+  if (stream_end_time !== undefined) { updateFields.push('stream_end_time = ?'); params.push(stream_end_time); }
+  if (pricing_estimate !== undefined) { updateFields.push('pricing_estimate = ?'); params.push(pricing_estimate); }
+  if (stream_style !== undefined) { updateFields.push('stream_style = ?'); params.push(stream_style); }
+  if (campaign_preferences !== undefined) { updateFields.push('campaign_preferences = ?'); params.push(campaign_preferences); }
+  if (games !== undefined) {
+    updateFields.push('games = ?');
+    if (Array.isArray(games)) {
+      params.push(JSON.stringify(games));
+    } else if (typeof games === 'string') {
+      const trimmed = games.trim();
+      if (trimmed.startsWith('[')) {
+        params.push(trimmed);
+      } else {
+        params.push(JSON.stringify(trimmed.split(',').map(g => g.trim()).filter(Boolean)));
+      }
+    } else {
+      params.push(JSON.stringify([]));
+    }
   }
   if (platforms !== undefined) { 
     updateFields.push('platforms = ?'); 

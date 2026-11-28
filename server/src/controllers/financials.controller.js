@@ -1,4 +1,5 @@
 const { db } = require('../db');
+const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection, formatSavedProjectionRow } = require('../services/payableHours.service');
 const { logAudit } = require('../middleware/rbac');
 
 /**
@@ -222,7 +223,8 @@ function getServerFinancialReport(req, res) {
       const approvedPendingExpense = approvedEvs.reduce((acc, ev) => {
         const hRate = parseFloat(ev.hourly_rate_internal) || 0;
         const fRate = parseFloat(ev.fixed_rate_internal) || 0;
-        const hours = (ev.duration_minutes || 0) / 60;
+        const durInfo = calculatePayableDuration(ev.duration_minutes, camp.target_hours);
+        const hours = durInfo.payable_minutes / 60;
         return acc + (hours * hRate) + fRate;
       }, 0);
 
@@ -267,6 +269,7 @@ function getServerFinancialReport(req, res) {
         total_views: camp.total_views,
         hours_streamed: parseFloat(((camp.duration_minutes || 0) / 60).toFixed(1)),
         target_hours: parseFloat(camp.target_hours) || 0,
+        total_target_hours: calculateCampaignTotalPayableHours(camp.target_hours, camp.target_evidences, camp.creators_count),
         budget: parseFloat(cBudget.toFixed(2)),
         paid_streamers_expense: parseFloat(paidExpense.toFixed(2)),
         paid_pm_expense: parseFloat(paidPmExpense.toFixed(2)),
@@ -1235,6 +1238,90 @@ function getExpenseCutoffReport(req, res) {
   const totalStreamHours = parseFloat(streamersReport.reduce((acc, s) => acc + s.total_hours, 0).toFixed(1));
   const totalViews = streamersReport.reduce((acc, s) => acc + s.total_views, 0);
 
+  // 13. Proyecciones de Presupuesto por Campaña (incluye campañas recién creadas sin pagos aún)
+  let projQuery = `
+    SELECT
+      c.id, c.name, c.server_id, c.pm_user_id, c.status, c.start_date, c.end_date,
+      c.budget_internal, c.target_evidences, c.target_hours, c.pm_fee, c.created_at,
+      s.name as server_name, s.game as server_game,
+      (SELECT COUNT(*) FROM activity_evidences ae WHERE ae.campaign_id = c.id) as total_evidences_count,
+      (SELECT COUNT(*) FROM activity_evidences ae WHERE ae.campaign_id = c.id AND ae.status IN ('approved', 'paid')) as approved_evidences_count
+    FROM campaigns c
+    JOIN servers s ON c.server_id = s.id
+    WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
+  `;
+  const projParams = [];
+  if (serverId) {
+    projQuery += ' AND c.server_id = ?';
+    projParams.push(parseInt(serverId, 10));
+  }
+  projQuery += ' ORDER BY c.id DESC';
+
+  const projCampaignRows = db.prepare(projQuery).all(...projParams);
+  const campaignProjections = projCampaignRows.map(camp => {
+    const campCreators = db.prepare(`
+      SELECT
+        u.id as user_id,
+        u.full_name,
+        cp.alias,
+        cp.avatar_url,
+        cp.hourly_rate_internal,
+        cp.fixed_rate_internal
+      FROM campaign_creators cc
+      JOIN users u ON cc.creator_id = u.id
+      LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+      WHERE cc.campaign_id = ?
+      ORDER BY COALESCE(cp.alias, u.full_name) ASC
+    `).all(camp.id);
+
+    const campPms = db.prepare(`
+      SELECT u.id, u.full_name as name, u.username
+      FROM campaign_pms cp
+      JOIN users u ON cp.pm_id = u.id
+      WHERE cp.campaign_id = ?
+    `).all(camp.id);
+
+    if (campPms.length === 0 && camp.pm_user_id) {
+      const legacyPm = db.prepare('SELECT id, full_name as name, username FROM users WHERE id = ?').get(camp.pm_user_id);
+      if (legacyPm) campPms.push(legacyPm);
+    }
+
+    const savedProjRow = db.prepare(`
+      SELECT p.*, u.full_name as updated_by_name
+      FROM campaign_budget_projections p
+      LEFT JOIN users u ON p.updated_by_user_id = u.id
+      WHERE p.campaign_id = ?
+    `).get(camp.id);
+
+    const { saved_projection: savedProjection, projection } = buildEffectiveCampaignProjection(camp, campCreators, savedProjRow);
+
+    const isNewlyCreated = (camp.total_evidences_count || 0) === 0 && camp.status === 'active';
+
+    return {
+      campaign_id: camp.id,
+      name: camp.name,
+      server_id: camp.server_id,
+      server_name: camp.server_name,
+      server_game: camp.server_game,
+      status: camp.status,
+      is_newly_created: isNewlyCreated,
+      status_badge: isNewlyCreated ? 'Recién creada' : (camp.status === 'active' ? 'En curso' : camp.status === 'paused' ? 'Pausada' : 'Finalizada'),
+      start_date: camp.start_date,
+      end_date: camp.end_date,
+      created_at: camp.created_at,
+      pms: campPms,
+      pm_names: campPms.map(p => p.name).join(', ') || 'Sin PM asignado',
+      pm_fee: parseFloat(camp.pm_fee) || 0,
+      budget_internal: parseFloat(camp.budget_internal) || 0,
+      target_evidences: parseInt(camp.target_evidences, 10) || 0,
+      target_hours: parseFloat(camp.target_hours) || 0,
+      total_evidences_count: camp.total_evidences_count || 0,
+      approved_evidences_count: camp.approved_evidences_count || 0,
+      saved_projection: savedProjection,
+      ...projection
+    };
+  });
+
   return res.json({
     period: {
       cutoff: cutoffType,
@@ -1265,7 +1352,8 @@ function getExpenseCutoffReport(req, res) {
     streamers: streamersReport,
     servers: serversReport,
     pms: pmsReport,
-    audit_log: allAuditLog
+    audit_log: allAuditLog,
+    campaign_projections: campaignProjections
   });
 }
 
@@ -1711,6 +1799,144 @@ function processPmPayout(req, res) {
   });
 }
 
+function saveCampaignProjection(req, res) {
+  const { role, id: userId } = req.user;
+  if (role !== 'super_admin' && role !== 'director_ops') {
+    return res.status(403).json({ error: 'Acceso denegado: Solo administradores pueden guardar proyecciones.' });
+  }
+
+  const campaignId = parseInt(req.params.campaignId, 10);
+  const campaign = db.prepare(`
+    SELECT c.* FROM campaigns c
+    JOIN servers s ON c.server_id = s.id
+    WHERE c.id = ? AND c.deleted_at IS NULL AND s.deleted_at IS NULL
+  `).get(campaignId);
+
+  if (!campaign) {
+    return res.status(404).json({ error: 'Campaña no encontrada.' });
+  }
+
+  const {
+    max_hours_per_delivery = campaign.target_hours || 0,
+    deliveries_per_streamer = campaign.target_evidences || 0,
+    use_custom_simulation = false,
+    sim_streamers_count = 1,
+    sim_hourly_rate = 0,
+    streamer_rates = {},
+    pm_mode = 'fixed',
+    pm_value = campaign.pm_fee || 0,
+    notes = ''
+  } = req.body;
+
+  const cleanPmMode = pm_mode === 'percent' ? 'percent' : 'fixed';
+  const cleanMaxHours = Math.max(0, parseFloat(max_hours_per_delivery) || 0);
+  const cleanDeliveries = Math.max(0, parseInt(deliveries_per_streamer, 10) || 0);
+  const cleanUseCustom = use_custom_simulation ? 1 : 0;
+  const cleanSimCount = Math.max(1, parseInt(sim_streamers_count, 10) || 1);
+  const cleanSimRate = Math.max(0, parseFloat(sim_hourly_rate) || 0);
+  const cleanPmValue = Math.max(0, parseFloat(pm_value) || 0);
+
+  const sanitizedRates = {};
+  if (streamer_rates && typeof streamer_rates === 'object') {
+    for (const [k, v] of Object.entries(streamer_rates)) {
+      const parsed = parseFloat(v);
+      if (!Number.isNaN(parsed) && parsed >= 0) {
+        sanitizedRates[String(k)] = parsed;
+      }
+    }
+  }
+
+  const campCreators = db.prepare(`
+    SELECT u.id as user_id, u.full_name, cp.alias, cp.avatar_url, cp.hourly_rate_internal, cp.fixed_rate_internal
+    FROM campaign_creators cc
+    JOIN users u ON cc.creator_id = u.id
+    LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+    WHERE cc.campaign_id = ?
+  `).all(campaignId);
+
+  const { projection } = buildEffectiveCampaignProjection(campaign, campCreators, {
+    max_hours_per_delivery: cleanMaxHours,
+    deliveries_per_streamer: cleanDeliveries,
+    use_custom_simulation: cleanUseCustom,
+    sim_streamers_count: cleanSimCount,
+    sim_hourly_rate: cleanSimRate,
+    streamer_rates_json: JSON.stringify(sanitizedRates),
+    pm_mode: cleanPmMode,
+    pm_value: cleanPmValue
+  });
+
+  db.prepare(`
+    INSERT INTO campaign_budget_projections (
+      campaign_id, max_hours_per_delivery, deliveries_per_streamer,
+      use_custom_simulation, sim_streamers_count, sim_hourly_rate,
+      streamer_rates_json, pm_mode, pm_value,
+      total_projected_hours, total_streamers_cost, pm_cost, total_projected_cost,
+      notes, updated_by_user_id, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(campaign_id) DO UPDATE SET
+      max_hours_per_delivery = excluded.max_hours_per_delivery,
+      deliveries_per_streamer = excluded.deliveries_per_streamer,
+      use_custom_simulation = excluded.use_custom_simulation,
+      sim_streamers_count = excluded.sim_streamers_count,
+      sim_hourly_rate = excluded.sim_hourly_rate,
+      streamer_rates_json = excluded.streamer_rates_json,
+      pm_mode = excluded.pm_mode,
+      pm_value = excluded.pm_value,
+      total_projected_hours = excluded.total_projected_hours,
+      total_streamers_cost = excluded.total_streamers_cost,
+      pm_cost = excluded.pm_cost,
+      total_projected_cost = excluded.total_projected_cost,
+      notes = excluded.notes,
+      updated_by_user_id = excluded.updated_by_user_id,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(
+    campaignId,
+    cleanMaxHours,
+    cleanDeliveries,
+    cleanUseCustom,
+    cleanSimCount,
+    cleanSimRate,
+    JSON.stringify(sanitizedRates),
+    cleanPmMode,
+    cleanPmValue,
+    projection.total_projected_hours,
+    projection.total_streamers_cost,
+    projection.pm_cost,
+    projection.total_projected_cost,
+    notes ? String(notes).trim() : null,
+    userId
+  );
+
+  const savedRow = db.prepare(`
+    SELECT p.*, u.full_name as updated_by_name
+    FROM campaign_budget_projections p
+    LEFT JOIN users u ON p.updated_by_user_id = u.id
+    WHERE p.campaign_id = ?
+  `).get(campaignId);
+
+  logAudit(userId, 'CAMPAIGN_PROJECTION_SAVED', 'campaign_budget_projections', campaignId, {
+    total_projected_hours: projection.total_projected_hours,
+    total_projected_cost: projection.total_projected_cost
+  }, req);
+
+  return res.json({
+    message: 'Proyección de presupuesto guardada correctamente.',
+    saved_projection: formatSavedProjectionRow(savedRow),
+    budget_projection: projection
+  });
+}
+
+function deleteCampaignProjection(req, res) {
+  const { role, id: userId } = req.user;
+  if (role !== 'super_admin' && role !== 'director_ops') {
+    return res.status(403).json({ error: 'Acceso denegado.' });
+  }
+  const campaignId = parseInt(req.params.campaignId, 10);
+  db.prepare('DELETE FROM campaign_budget_projections WHERE campaign_id = ?').run(campaignId);
+  logAudit(userId, 'CAMPAIGN_PROJECTION_RESET', 'campaign_budget_projections', campaignId, {}, req);
+  return res.json({ message: 'Proyección restablecida a los valores reales de campaña.' });
+}
+
 module.exports = {
   getServerFinancialReport,
   createFinancialTransaction,
@@ -1718,5 +1944,7 @@ module.exports = {
   deleteFinancialTransaction,
   getExpenseCutoffReport,
   getPmsPayoutsSummary,
-  processPmPayout
+  processPmPayout,
+  saveCampaignProjection,
+  deleteCampaignProjection
 };

@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const { db } = require('../db');
 const { JWT_SECRET } = require('../middleware/auth');
 const { logAudit } = require('../middleware/rbac');
+const { getCreatorDeliveryMetrics } = require('../services/creatorMetrics.service');
 const { sendOtpEmail } = require('../services/email.service');
 
 // Secret for temporary 2FA exchange tokens
@@ -128,7 +129,10 @@ function verify2FA(req, res) {
   // Load creator profile if creator
   let creatorProfile = null;
   if (user.role === 'creator') {
-    creatorProfile = db.prepare('SELECT * FROM creator_profiles WHERE user_id = ?').get(user.id);
+    const rawProfile = db.prepare('SELECT * FROM creator_profiles WHERE user_id = ?').get(user.id);
+    if (rawProfile) {
+      creatorProfile = { ...rawProfile, ...getCreatorDeliveryMetrics(user.id) };
+    }
   }
 
   logAudit(user.id, 'LOGIN_SUCCESS_2FA', 'users', user.id, { 
@@ -198,7 +202,10 @@ function resend2FA(req, res) {
 function getMe(req, res) {
   let creatorProfile = null;
   if (req.user.role === 'creator') {
-    creatorProfile = db.prepare('SELECT * FROM creator_profiles WHERE user_id = ?').get(req.user.id);
+    const rawProfile = db.prepare('SELECT * FROM creator_profiles WHERE user_id = ?').get(req.user.id);
+    if (rawProfile) {
+      creatorProfile = { ...rawProfile, ...getCreatorDeliveryMetrics(req.user.id) };
+    }
   }
 
   const userRecord = db.prepare('SELECT username FROM users WHERE id = ?').get(req.user.id);

@@ -61,4 +61,18 @@ router.delete(
   financialsController.deleteFinancialTransaction
 );
 
+router.put(
+  '/campaign-projection/:campaignId',
+  authenticateToken,
+  requireRole(['super_admin', 'director_ops']),
+  financialsController.saveCampaignProjection
+);
+
+router.delete(
+  '/campaign-projection/:campaignId',
+  authenticateToken,
+  requireRole(['super_admin', 'director_ops']),
+  financialsController.deleteCampaignProjection
+);
+
 module.exports = router;

@@ -8,12 +8,16 @@ function getPublicCreators(req, res) {
       cp.id,
       cp.alias,
       cp.avatar_url,
+      cp.banner_url,
       cp.bio,
       cp.games,
       cp.platforms,
       cp.social_links,
       cp.is_available,
-      u.created_at as member_since
+      cp.total_followers,
+      u.created_at as member_since,
+      (SELECT COALESCE(ROUND(AVG(CASE WHEN ae.type = 'stream' OR ae.avg_viewers > 0 THEN ae.avg_viewers END)), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as avg_viewers,
+      (SELECT COALESCE(AVG(NULLIF(ae.duration_minutes, 0)), 0) FROM activity_evidences ae JOIN campaigns c ON ae.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE ae.creator_id = u.id AND ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as avg_duration_minutes
     FROM creator_profiles cp
     JOIN users u ON cp.user_id = u.id
     WHERE u.deleted_at IS NULL AND u.status = 'active'
@@ -45,6 +49,9 @@ function getPublicCreators(req, res) {
       platforms,
       social_links,
       is_available: Boolean(c.is_available),
+      total_followers: c.total_followers || '0',
+      avg_viewers: Number(c.avg_viewers || 0),
+      avg_duration_hours: Number(((c.avg_duration_minutes || 0) / 60).toFixed(1)),
       member_since: c.member_since
     };
   }).filter(c => {

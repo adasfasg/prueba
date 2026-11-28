@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
+import CampaignBudgetProjection from './CampaignBudgetProjection';
 import { 
   Target, Server, Plus, Edit, Trash2, CheckCircle2, Pause, Play, 
   Clock, Eye, Users, ChevronDown, ChevronUp, Search, Filter, 
   Calendar, FolderArchive, Sparkles, AlertCircle, ExternalLink,
-  Flame, BarChart2, Shield, RefreshCw, X
+  Flame, BarChart2, Shield, RefreshCw, X, Link2
 } from 'lucide-react';
 
 export default function GroupedCampaignsView({
@@ -20,7 +21,8 @@ export default function GroupedCampaignsView({
   canCreate = false,
   canEdit = false,
   canDelete = false,
-  readOnly = false
+  readOnly = false,
+  onRefresh = null
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedServerFilter, setSelectedServerFilter] = useState('all');
@@ -629,8 +631,9 @@ export default function GroupedCampaignsView({
       {/* ================= MODAL: DETALLES DE CAMPAÑA ================= */}
       {selectedCampaignDetails && (
         <CampaignDetailsModal
-          campaign={selectedCampaignDetails}
+          campaign={(Array.isArray(campaigns) ? campaigns.find(c => c.id === selectedCampaignDetails.id) : null) || selectedCampaignDetails}
           userRole={userRole}
+          onSaved={onRefresh}
           onClose={() => setSelectedCampaignDetails(null)}
         />
       )}
@@ -672,8 +675,10 @@ function CampaignCard({
   const creatorsCount = creators.length;
   const totalTargetEvs = campaign.total_target_evidences || (creatorsCount > 0 ? targetEvsPerCreator * creatorsCount : targetEvsPerCreator);
   const targetHrs = parseFloat(campaign.target_hours) || 0;
+  const totalTargetHrs = parseFloat(campaign.total_target_hours) || (targetHrs > 0 && targetEvsPerCreator > 0 ? Number((targetHrs * targetEvsPerCreator * Math.max(1, creatorsCount)).toFixed(1)) : 0);
+  const payableHours = campaign.payable_hours !== undefined ? parseFloat(campaign.payable_hours) : durationHours;
   const evsProgress = totalTargetEvs > 0 ? Math.min(100, Math.round((evidencesCount / totalTargetEvs) * 100)) : null;
-  const hrsProgress = targetHrs > 0 ? Math.min(100, Math.round((durationHours / targetHrs) * 100)) : null;
+  const hrsProgress = totalTargetHrs > 0 ? Math.min(100, Math.round((payableHours / totalTargetHrs) * 100)) : null;
 
   // Streamers available to assign to this campaign
   const availableToAssign = useMemo(() => {
@@ -819,6 +824,13 @@ function CampaignCard({
             <span className="line-clamp-2">{campaign.requirements}</span>
           </div>
         )}
+
+        {campaign.server_allow_referrals && (
+          <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold">
+            <Link2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Referidos habilitados · {campaign.server_referral_upload_day || 'Configurado'}</span>
+          </div>
+        )}
       </div>
 
       {/* Metrics Row */}
@@ -856,18 +868,27 @@ function CampaignCard({
 
         <div className="p-2 bg-slate-900/60 rounded-xl border border-slate-800/60 text-center flex flex-col justify-between">
           <div>
-            <span className="text-[10px] text-slate-500 block uppercase font-bold">Horas</span>
+            <span className="text-[10px] text-slate-500 block uppercase font-bold">Horas Pagables</span>
             <span className="font-extrabold text-emerald-400 text-xs">
-              {targetHrs > 0 ? `${durationHours}h/${targetHrs}h` : `${durationHours}h`}
+              {totalTargetHrs > 0 ? `${payableHours}h/${totalTargetHrs}h` : `${payableHours}h`}
             </span>
           </div>
-          {targetHrs > 0 && (
-            <div className="w-full bg-slate-800 rounded-full h-1 mt-1.5 overflow-hidden" title={`Progreso: ${hrsProgress}%`}>
-              <div 
-                className={`h-1 rounded-full ${hrsProgress >= 100 ? 'bg-emerald-400' : 'bg-blue-400'}`} 
-                style={{ width: `${hrsProgress}%` }} 
-              />
+          {totalTargetHrs > 0 ? (
+            <div>
+              <div className="w-full bg-slate-800 rounded-full h-1 mt-1.5 overflow-hidden" title={`Progreso: ${hrsProgress}%`}>
+                <div 
+                  className={`h-1 rounded-full ${hrsProgress >= 100 ? 'bg-emerald-400' : 'bg-blue-400'}`} 
+                  style={{ width: `${hrsProgress}%` }} 
+                />
+              </div>
+              <span className="text-[9px] text-slate-400 block mt-0.5">
+                ({targetHrs}h × {targetEvsPerCreator} × {Math.max(1, creatorsCount)})
+              </span>
             </div>
+          ) : targetHrs > 0 && (
+            <span className="text-[9px] text-amber-400 block mt-0.5">
+              Tope {targetHrs}h/entrega
+            </span>
           )}
         </div>
       </div>
@@ -1074,7 +1095,7 @@ function CampaignCard({
 // -------------------------------------------------------------
 // SUB-COMPONENTE: MODAL DE DETALLES DE CAMPAÑA
 // -------------------------------------------------------------
-function CampaignDetailsModal({ campaign, userRole, onClose }) {
+function CampaignDetailsModal({ campaign, userRole, onSaved, onClose }) {
   if (!campaign) return null;
 
   const creators = Array.isArray(campaign.creators) ? campaign.creators : [];
@@ -1086,13 +1107,17 @@ function CampaignDetailsModal({ campaign, userRole, onClose }) {
   const creatorsCount = creators.length;
   const totalTargetEvs = campaign.total_target_evidences || (creatorsCount > 0 ? targetEvsPerCreator * creatorsCount : targetEvsPerCreator);
   const targetHrs = parseFloat(campaign.target_hours) || 0;
+  const totalTargetHrs = parseFloat(campaign.total_target_hours) || (targetHrs > 0 && targetEvsPerCreator > 0 ? Number((targetHrs * targetEvsPerCreator * Math.max(1, creatorsCount)).toFixed(1)) : 0);
+  const payableHours = campaign.payable_hours !== undefined ? parseFloat(campaign.payable_hours) : durationHours;
   const evsProgress = totalTargetEvs > 0 ? Math.min(100, Math.round((evidencesCount / totalTargetEvs) * 100)) : null;
-  const hrsProgress = targetHrs > 0 ? Math.min(100, Math.round((durationHours / targetHrs) * 100)) : null;
+  const hrsProgress = totalTargetHrs > 0 ? Math.min(100, Math.round((payableHours / totalTargetHrs) * 100)) : null;
   const isHistory = campaign.status === 'completed' || campaign.status === 'cancelled' || campaign.deleted_at;
+
+  const [showProjection, setShowProjection] = useState(false);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-      <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5 shadow-2xl relative">
+      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5 shadow-2xl relative">
         <button
           onClick={onClose}
           className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
@@ -1127,13 +1152,17 @@ function CampaignDetailsModal({ campaign, userRole, onClose }) {
             <div className="text-lg font-extrabold text-amber-400 mt-0.5">{views.toLocaleString()}</div>
           </div>
           <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 text-center">
-            <span className="text-[10px] text-slate-400 uppercase font-bold">Horas en Directo</span>
+            <span className="text-[10px] text-slate-400 uppercase font-bold">Horas Pagables</span>
             <div className="text-lg font-extrabold text-emerald-400 mt-0.5">
-              {campaign.target_hours > 0 ? `${durationHours}h / ${campaign.target_hours}h` : `${durationHours}h`}
+              {totalTargetHrs > 0 ? `${payableHours}h / ${totalTargetHrs}h` : `${payableHours}h`}
             </div>
-            {campaign.target_hours > 0 && (
+            {totalTargetHrs > 0 ? (
               <span className="text-[10px] text-slate-500 font-mono mt-0.5 block">
-                {Math.min(100, Math.round((durationHours / campaign.target_hours) * 100))}% del cupo
+                {hrsProgress}% ({targetHrs}h × {targetEvsPerCreator} × {Math.max(1, creatorsCount)})
+              </span>
+            ) : targetHrs > 0 && (
+              <span className="text-[10px] text-amber-400 font-mono mt-0.5 block">
+                Tope: {targetHrs}h/entrega
               </span>
             )}
           </div>
@@ -1287,6 +1316,27 @@ function CampaignDetailsModal({ campaign, userRole, onClose }) {
             </div>
           )}
         </div>
+
+        {(userRole === 'super_admin' || userRole === 'director_ops') && (
+          <div className="pt-3 border-t border-slate-800 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowProjection(v => !v)}
+              className="w-full py-2.5 px-4 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 font-bold text-xs rounded-xl transition-all flex items-center justify-between cursor-pointer"
+            >
+              <span>📊 Proyección y Presupuesto Estimado de Campaña</span>
+              <span>{showProjection ? 'Ocultar ▲' : 'Ver Proyección ▼'}</span>
+            </button>
+            {showProjection && (
+              <CampaignBudgetProjection
+                campaigns={[campaign]}
+                initialCampaignId={campaign.id}
+                compact={true}
+                onSaved={onSaved}
+              />
+            )}
+          </div>
+        )}
 
         <div className="pt-2 flex justify-end">
           <button

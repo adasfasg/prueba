@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
+const { buildEffectiveCampaignProjection } = require('../services/payableHours.service');
 
 function getUsers(req, res) {
   const { role, status, search } = req.query;
@@ -235,9 +236,12 @@ function updateUser(req, res) {
     updateFields.push('notes = ?');
     params.push(notes ? notes.trim() : null);
   }
-  if (password && password.length >= 6) {
+  if (password !== undefined && String(password).trim() !== '') {
+    if (String(password).length < 6) {
+      return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+    }
     updateFields.push('password_hash = ?');
-    params.push(bcrypt.hashSync(password, 10));
+    params.push(bcrypt.hashSync(String(password), 10));
   }
 
   if (updateFields.length > 0) {
@@ -296,6 +300,57 @@ function updateUser(req, res) {
         parseFloat(fixed_rate_internal) || 0,
         parseFloat(commission_percentage) || 0
       );
+    }
+  }
+
+  // Sincronizar proyecciones guardadas de campañas donde participa este creador si cambió su tarifa
+  if (effectiveRole === 'creator' && (hourly_rate_internal !== undefined || fixed_rate_internal !== undefined)) {
+    try {
+      const affectedCampaigns = db.prepare(`
+        SELECT c.*
+        FROM campaigns c
+        JOIN campaign_creators cc ON cc.campaign_id = c.id
+        JOIN campaign_budget_projections p ON p.campaign_id = c.id
+        WHERE cc.creator_id = ? AND c.deleted_at IS NULL
+      `).all(targetId);
+
+      for (const camp of affectedCampaigns) {
+        const savedRow = db.prepare('SELECT * FROM campaign_budget_projections WHERE campaign_id = ?').get(camp.id);
+        if (!savedRow) continue;
+        let ratesObj = {};
+        try { ratesObj = JSON.parse(savedRow.streamer_rates_json || '{}') || {}; } catch (e) {}
+        if (hourly_rate_internal !== undefined) {
+          ratesObj[String(targetId)] = parseFloat(hourly_rate_internal) || 0;
+        }
+        const campCreators = db.prepare(`
+          SELECT u.id as user_id, u.full_name, cp.alias, cp.avatar_url, cp.hourly_rate_internal, cp.fixed_rate_internal
+          FROM campaign_creators cc
+          JOIN users u ON cc.creator_id = u.id
+          LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+          WHERE cc.campaign_id = ?
+        `).all(camp.id);
+        const updatedSaved = { ...savedRow, streamer_rates_json: JSON.stringify(ratesObj) };
+        const { projection } = buildEffectiveCampaignProjection(camp, campCreators, updatedSaved);
+        db.prepare(`
+          UPDATE campaign_budget_projections
+          SET streamer_rates_json = ?,
+              total_projected_hours = ?,
+              total_streamers_cost = ?,
+              pm_cost = ?,
+              total_projected_cost = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE campaign_id = ?
+        `).run(
+          JSON.stringify(ratesObj),
+          projection.total_projected_hours,
+          projection.total_streamers_cost,
+          projection.pm_cost,
+          projection.total_projected_cost,
+          camp.id
+        );
+      }
+    } catch (syncErr) {
+      console.error('[Projection Sync Warning]:', syncErr.message);
     }
   }
 
