@@ -73,7 +73,7 @@ export default function App() {
                   path="/dashboard/director-pms" 
                   element={
                     <ProtectedRoute allowedRoles={['director_pms', 'super_admin']}>
-                      <DirectorDashboard />
+                      <SuperAdminDashboard />
                     </ProtectedRoute>
                   } 
                 />

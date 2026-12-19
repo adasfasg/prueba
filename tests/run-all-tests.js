@@ -6,6 +6,7 @@ try { if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath); } catch (e) {}
 try { if (fs.existsSync(`${testDbPath}-wal`)) fs.unlinkSync(`${testDbPath}-wal`); } catch (e) {}
 try { if (fs.existsSync(`${testDbPath}-shm`)) fs.unlinkSync(`${testDbPath}-shm`); } catch (e) {}
 process.env.DB_PATH = testDbPath;
+process.env.ALLOW_DEV_OTP = 'true';
 
 const http = require('node:http');
 const app = require('../server/src/app');
@@ -585,6 +586,15 @@ async function runTests() {
     const metinKingInList = pmCreatorsRes.data.find(c => c.user_id === 9 || (c.alias && c.alias.includes('MetinKing')));
     assert(dragonInList && dragonInList.is_under_charge === true, 'ESTATUS OPERATIVO: DragonSlayer está a cargo de PM Carlos (is_under_charge: true)');
     assert(metinKingInList && metinKingInList.is_under_charge === false, 'ESTATUS OPERATIVO: MetinKing NO está a cargo de PM Carlos (is_under_charge: false)');
+
+    // 12.2b Scope estricto de streamers en campañas del PM (?scope=my_campaigns)
+    const pmCampaignCreatorsRes = await makeRequest('GET', '/api/creators?scope=my_campaigns', null, pmToken);
+    assert(
+      pmCampaignCreatorsRes.status === 200 &&
+      pmCampaignCreatorsRes.data.every(c => c.in_pm_campaigns === true) &&
+      !pmCampaignCreatorsRes.data.some(c => c.user_id === 9),
+      'SCOPE CAMPAÑAS PM: ?scope=my_campaigns solo devuelve streamers en campañas del PM'
+    );
 
     // 12.3 Verificación de estadísticas de entregas calculadas
     assert(dragonInList.total_evidences !== undefined, 'MÉTRICAS: Creador incluye conteo total de entregas');
@@ -1634,8 +1644,8 @@ async function runTests() {
     }, adminToken);
     assert(invalidPayoutRes.status === 400, 'VALIDACIÓN PAGO PM: Rechaza pago sin servidor o con monto negativo (400)');
 
-    // 23.4 Ejecutar liquidación directa de honorario a PM
-    const targetCamp = targetPmData.campaigns.length > 0 ? targetPmData.campaigns[0] : null;
+    // 23.4 Ejecutar liquidación directa de honorario a PM (sobre campaña con entregas completadas)
+    const targetCamp = targetPmData.campaigns.find(c => c.deliveries_completed) || (targetPmData.campaigns.length > 0 ? targetPmData.campaigns[0] : null);
     const targetServerIdForPay = targetCamp ? targetCamp.server_id : (targetPmData.servers.length > 0 ? targetPmData.servers[0].id : autoServerId);
     const initialPaidTotal = targetPmData.metrics.total_paid;
     
@@ -2220,6 +2230,498 @@ async function runTests() {
 
     const creatorRankingBlock = await makeRequest('GET', '/api/referrals/ranking', null, creatorToken);
     assert(creatorRankingBlock.status === 403, 'RBAC RANKING REFERIDOS: Streamer no puede acceder al ranking administrativo (403)');
+
+    console.log('\n--- 30. Permisos de Director de PMs (Admin salvo Gestión de Pagos y Usuarios = Solo Lectura) ---');
+
+    const dirPmLogin = await doFullLogin('director.pm@pmforgex.com', 'PMForgeX2026!DirPM');
+    assert(dirPmLogin.status === 200 && dirPmLogin.data.token, 'Login 2FA de Director de PMs exitoso (200 OK)');
+    const dirPmToken = dirPmLogin.data.token;
+
+    const dirPmViewUsers = await makeRequest('GET', '/api/users', null, dirPmToken);
+    assert(dirPmViewUsers.status === 200 && Array.isArray(dirPmViewUsers.data), 'DIRECTOR PM VISUALIZA USUARIOS: GET /api/users retorna 200 OK');
+
+    const dirPmViewServersFin = await makeRequest('GET', '/api/financials/servers', null, dirPmToken);
+    assert(dirPmViewServersFin.status === 200, 'DIRECTOR PM VISUALIZA FINANZAS SERVIDORES: GET /api/financials/servers (200 OK)');
+
+    const dirPmViewCutoffs = await makeRequest('GET', '/api/financials/expense-report', null, dirPmToken);
+    assert(dirPmViewCutoffs.status === 200, 'DIRECTOR PM VISUALIZA CORTES & PAGOS: GET /api/financials/expense-report (200 OK)');
+
+    const dirPmViewPmPayouts = await makeRequest('GET', '/api/financials/pms-summary', null, dirPmToken);
+    assert(dirPmViewPmPayouts.status === 200, 'DIRECTOR PM VISUALIZA PAGOS A PMs: GET /api/financials/pms-summary (200 OK)');
+
+    const dirPmViewAudit = await makeRequest('GET', '/api/audit?limit=10', null, dirPmToken);
+    assert(dirPmViewAudit.status === 200, 'DIRECTOR PM VISUALIZA AUDITORÍA: GET /api/audit (200 OK)');
+
+    const dirPmCreateSrv = await makeRequest('POST', '/api/servers', {
+      name: 'DirPmManagedServer',
+      game: 'Metin2',
+      pm_ids: [samplePm.id]
+    }, dirPmToken);
+    assert(dirPmCreateSrv.status === 201 && dirPmCreateSrv.data.id, 'DIRECTOR PM CREA SERVIDOR: POST /api/servers (201 Created)');
+    const dirPmSrvId = dirPmCreateSrv.data.id;
+
+    const dirPmSuspendSrv = await makeRequest('PUT', `/api/servers/${dirPmSrvId}/status`, { status: 'suspended' }, dirPmToken);
+    assert(dirPmSuspendSrv.status === 200, 'DIRECTOR PM SUSPENDE SERVIDOR: PUT /api/servers/:id/status (200 OK)');
+
+    const dirPmReactivateSrv = await makeRequest('PUT', `/api/servers/${dirPmSrvId}/status`, { status: 'active' }, dirPmToken);
+    assert(dirPmReactivateSrv.status === 200, 'DIRECTOR PM REACTIVA SERVIDOR: PUT /api/servers/:id/status (200 OK)');
+
+    const dirPmCreateCamp = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campana Director PM',
+      server_id: dirPmSrvId,
+      pm_ids: [samplePm.id],
+      budget_internal: 350
+    }, dirPmToken);
+    assert(dirPmCreateCamp.status === 201, 'DIRECTOR PM CREA CAMPAÑA: POST /api/campaigns (201 Created)');
+
+    // BLOQUEOS: NO puede gestionar usuarios
+    const dirPmCreateUserBlock = await makeRequest('POST', '/api/users', {
+      username: 'blockeddirpm',
+      email: 'blockeddirpm@pmforgex.com',
+      password: 'Password123!',
+      full_name: 'Blocked User',
+      role: 'pm'
+    }, dirPmToken);
+    assert(dirPmCreateUserBlock.status === 403, 'RBAC DIRECTOR PM USUARIOS: No puede crear usuarios (403)');
+
+    const dirPmEditUserBlock = await makeRequest('PUT', `/api/users/${samplePm.id}`, { full_name: 'No Permitido' }, dirPmToken);
+    assert(dirPmEditUserBlock.status === 403, 'RBAC DIRECTOR PM USUARIOS: No puede editar usuarios (403)');
+
+    const dirPmDeleteUserBlock = await makeRequest('DELETE', `/api/users/${samplePm.id}`, null, dirPmToken);
+    assert(dirPmDeleteUserBlock.status === 403, 'RBAC DIRECTOR PM USUARIOS: No puede eliminar usuarios (403)');
+
+    // BLOQUEOS: NO puede gestionar pagos
+    const anyEvForPayTest = (await makeRequest('GET', '/api/evidences', null, dirPmToken)).data[0]?.id || 1;
+    const dirPmPayEvBlock = await makeRequest('POST', `/api/evidences/${anyEvForPayTest}/pay`, {
+      payout_amount: 50,
+      payment_reference: 'BLOCKED-DIRPM'
+    }, dirPmToken);
+    assert(dirPmPayEvBlock.status === 403, 'RBAC DIRECTOR PM PAGOS: No puede pagar entregas (403)');
+
+    const dirPmPmPayoutBlock = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: samplePm.id,
+      server_id: dirPmSrvId,
+      amount: 100
+    }, dirPmToken);
+    assert(dirPmPmPayoutBlock.status === 403, 'RBAC DIRECTOR PM PAGOS: No puede registrar pagos a PMs (403)');
+
+    const dirPmTxBlock = await makeRequest('POST', '/api/financials/transactions', {
+      server_id: dirPmSrvId,
+      type: 'income',
+      amount: 200,
+      concept: 'Blocked'
+    }, dirPmToken);
+    assert(dirPmTxBlock.status === 403, 'RBAC DIRECTOR PM PAGOS: No puede crear transacciones financieras (403)');
+
+    const dirPmDelSrv = await makeRequest('DELETE', `/api/servers/${dirPmSrvId}`, null, dirPmToken);
+    assert(dirPmDelSrv.status === 200, 'DIRECTOR PM ELIMINA SERVIDOR: DELETE /api/servers/:id (200 OK)');
+
+    console.log('\n--- 31. Gestión de Pagos al Terminar Streams por Campaña & Pendiente de Pago al Streamer ---');
+
+    const campPayCreate = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campana Pago al Finalizar',
+      server_id: 1,
+      pm_ids: [samplePm.id],
+      creator_ids: [sampleCreator.id],
+      target_evidences: 2,
+      target_hours: 2,
+      budget_internal: 1000
+    }, adminToken);
+    assert(campPayCreate.status === 201, 'CAMPAÑA LIQUIDACIÓN FINAL: Creada con 2 entregas objetivo (201)');
+    const campPayId = campPayCreate.data.id;
+
+    // 31.1 Streamer sube primera entrega (aún faltan entregas -> no habilita pago consolidado)
+    const cpEv1 = await makeRequest('POST', '/api/evidences', {
+      campaign_id: campPayId,
+      type: 'stream',
+      platform: 'Twitch',
+      content_url: 'https://twitch.tv/videos/camp_pay_1',
+      activity_date: '2026-12-18',
+      duration_minutes: 120,
+      avg_viewers: 100,
+      peak_viewers: 140,
+      total_views: 500
+    }, creatorToken);
+    assert(cpEv1.status === 201, 'ENTREGA 1 SUBIDA: Queda en revisión normalmente (201)');
+
+    await makeRequest('PUT', `/api/evidences/${cpEv1.data.id}/review`, { status: 'approved' }, pmToken);
+
+    const earlySummary = (await makeRequest('GET', `/api/evidences/campaign-payouts?campaign_id=${campPayId}`, null, creatorToken)).data[0];
+    assert(
+      earlySummary && earlySummary.settlement_status === 'in_progress' && earlySummary.ready_for_payout === false,
+      'EN CURSO: Con 1/2 entregas aprobadas aún no genera pendiente listo para pago'
+    );
+
+    const earlyPayBlock = await makeRequest('POST', '/api/evidences/campaign-payout', {
+      campaign_id: campPayId,
+      creator_id: sampleCreator.id
+    }, adminToken);
+    assert(earlyPayBlock.status === 400, 'BLOQUEO PAGO TEMPRANO: Rechaza liquidar campaña antes de concluir los streams (400)');
+
+    // 31.2 Streamer sube segunda entrega (2/2) -> queda en revisión -> estado "in_review"
+    const cpEv2 = await makeRequest('POST', '/api/evidences', {
+      campaign_id: campPayId,
+      type: 'stream',
+      platform: 'Twitch',
+      content_url: 'https://twitch.tv/videos/camp_pay_2',
+      activity_date: '2026-12-19',
+      duration_minutes: 120,
+      avg_viewers: 110,
+      peak_viewers: 160,
+      total_views: 600
+    }, creatorToken);
+    assert(cpEv2.status === 201, 'ENTREGA 2 SUBIDA: Queda en revisión antes de generar pago (201)');
+
+    const inReviewSummary = (await makeRequest('GET', `/api/evidences/campaign-payouts?campaign_id=${campPayId}`, null, adminToken)).data[0];
+    assert(
+      inReviewSummary && inReviewSummary.settlement_status === 'in_review' && inReviewSummary.ready_for_payout === false,
+      'EN REVISIÓN: Mientras haya entregas en revisión no habilita pago consolidado'
+    );
+
+    // 31.3 PM aprueba la entrega final -> se genera automáticamente Pendiente de Pago para el streamer
+    await makeRequest('PUT', `/api/evidences/${cpEv2.data.id}/review`, { status: 'approved' }, pmToken);
+
+    const readySummaryCreator = (await makeRequest('GET', `/api/evidences/campaign-payouts?campaign_id=${campPayId}`, null, creatorToken)).data[0];
+    assert(
+      readySummaryCreator &&
+      readySummaryCreator.settlement_status === 'pending_payout' &&
+      readySummaryCreator.ready_for_payout === true &&
+      readySummaryCreator.pending_payout_amount > 0,
+      'PENDIENTE DE PAGO GENERADO: Al revisar todas las entregas finales genera pending_payout al streamer'
+    );
+
+    // 31.4 Admin liquida el pendiente de pago consolidado de la campaña
+    const dirPmCampPayBlock = await makeRequest('POST', '/api/evidences/campaign-payout', {
+      campaign_id: campPayId,
+      creator_id: sampleCreator.id
+    }, dirPmToken);
+    assert(dirPmCampPayBlock.status === 403, 'RBAC PAGO CAMPAÑA: Director de PMs no puede liquidar pagos consolidados (403)');
+
+    const campPayExec = await makeRequest('POST', '/api/evidences/campaign-payout', {
+      campaign_id: campPayId,
+      creator_id: sampleCreator.id,
+      payment_reference: 'CAMP-SETTLE-2026'
+    }, adminToken);
+    assert(
+      campPayExec.status === 200 && campPayExec.data.paid_count === 2 && campPayExec.data.total_paid === readySummaryCreator.pending_payout_amount,
+      'PAGO CONSOLIDADO CAMPAÑA: Admin liquida las 2 entregas juntas al finalizar streams (200)'
+    );
+
+    const paidSummary = (await makeRequest('GET', `/api/evidences/campaign-payouts?campaign_id=${campPayId}`, null, creatorToken)).data[0];
+    assert(
+      paidSummary && paidSummary.settlement_status === 'paid' && paidSummary.paid_payout_amount === campPayExec.data.total_paid,
+      'ESTADO PAGADO: Streamer visualiza la campaña liquidada como Pagado'
+    );
+
+    // 32. INFORMES: TOP STREAMERS Y DESGLOSE POR TODAS LAS PLATAFORMAS
+    console.log('\n--- 32. Pruebas de Informes: Top y Desglose por Todas las Plataformas ---');
+
+    const allPlatRes = await makeRequest('GET', '/api/metrics/reports', null, adminToken);
+    assert(allPlatRes.status === 200, 'INFORMES PLATAFORMAS: GET /api/metrics/reports retorna 200 OK');
+    const canonicalNames = ['Twitch', 'Kick', 'YouTube', 'TikTok'];
+    const returnedPlatNames = (allPlatRes.data.platforms || []).map(p => p.platform);
+    const hasAllCanonical = canonicalNames.every(name => returnedPlatNames.includes(name));
+    const excludesSocial = !returnedPlatNames.includes('Facebook') && !returnedPlatNames.includes('Instagram');
+    assert(
+      hasAllCanonical && excludesSocial && Array.isArray(allPlatRes.data.top_streamers_by_platform) && allPlatRes.data.top_streamers_by_platform.length === allPlatRes.data.platforms.length,
+      'TODAS LAS PLATAFORMAS: Incluye Twitch, Kick, YouTube y TikTok (sin Facebook ni Instagram) con rank y top_streamers_by_platform'
+    );
+
+    const kickPlatObj = (allPlatRes.data.platforms || []).find(p => p.platform === 'Kick');
+    const twitchPlatObj = (allPlatRes.data.platforms || []).find(p => p.platform === 'Twitch');
+    const youtubePlatObj = (allPlatRes.data.platforms || []).find(p => p.platform === 'YouTube');
+    const tiktokPlatObj = (allPlatRes.data.platforms || []).find(p => p.platform === 'TikTok');
+    assert(
+      kickPlatObj && kickPlatObj.rank >= 1 && kickPlatObj.views_share_percentage !== undefined &&
+      twitchPlatObj && twitchPlatObj.rank >= 1 &&
+      youtubePlatObj && youtubePlatObj.rank >= 1 &&
+      tiktokPlatObj && tiktokPlatObj.rank >= 1 &&
+      (allPlatRes.data.platforms || []).every(p => p.streams_count > 0 ? p.top_streamer !== null : p.top_streamer === null),
+      'METRICAS PLATAFORMA: Todas las plataformas muestran rank, share y top_streamer acorde a sus entregas'
+    );
+
+    const filterKickRes = await makeRequest('GET', '/api/metrics/reports?platform=Kick', null, adminToken);
+    assert(
+      filterKickRes.status === 200 &&
+      filterKickRes.data.selected_platform === 'Kick' &&
+      Array.isArray(filterKickRes.data.platforms) &&
+      filterKickRes.data.platforms.length >= canonicalNames.length,
+      'FILTRO PLATAFORMA: ?platform=Kick filtra top_streamers manteniendo catálogo completo de plataformas'
+    );
+
+    // 32.5 Verificar integridad de estructura Finanzas & P&L Servidores
+    const finSrvRes = await makeRequest('GET', '/api/financials/servers', null, adminToken);
+    const firstSrvPnl = finSrvRes.data?.servers?.[0];
+    assert(
+      finSrvRes.status === 200 &&
+      firstSrvPnl &&
+      typeof firstSrvPnl.financials?.total_streamers_expense === 'number' &&
+      Array.isArray(firstSrvPnl.breakdown?.paid_streamers) &&
+      Array.isArray(firstSrvPnl.breakdown?.paid_evidences) &&
+      Array.isArray(firstSrvPnl.breakdown?.expenses),
+      'FINANZAS P&L SERVIDOR: Expone total_streamers_expense, paid_streamers, paid_evidences y expenses completos'
+    );
+
+    // 33. BLOQUEO DE PAGO AL PM HASTA QUE SE HAGAN Y APRUEBEN LAS ENTREGAS
+    console.log('\n--- 33. Bloqueo de Pago al PM sin Entregas Completadas ---');
+
+    const lockSrvRes = await makeRequest('POST', '/api/servers', {
+      name: 'Server Lock PM QA',
+      game: 'Metin2',
+      budget: 2500.00,
+      pm_ids: [5]
+    }, adminToken);
+    assert(lockSrvRes.status === 201, 'SERVIDOR BLOQUEO PM: Creado correctamente (201)');
+    const lockSrvId = lockSrvRes.data.id;
+
+    const lockCampRes = await makeRequest('POST', '/api/campaigns', {
+      name: 'Campaña Bloqueo PM Hasta Entregas',
+      server_id: lockSrvId,
+      budget_internal: 1000.00,
+      pm_fee: 180.00,
+      target_evidences: 2,
+      target_hours: 2.0,
+      creator_ids: [7],
+      pm_ids: [5],
+      status: 'active'
+    }, adminToken);
+    assert(lockCampRes.status === 201, 'CAMPAÑA BLOQUEO PM: Creada con pm_fee=$180 y 2 entregas requeridas (201)');
+    const lockCampId = lockCampRes.data.id;
+
+    // 33.1 Verificar estado bloqueado en resumen de PMs antes de hacer entregas
+    const pmLockSummary1 = (await makeRequest('GET', '/api/financials/pms-summary?pm_id=5', null, adminToken)).data.pms[0];
+    const lockCampRow1 = pmLockSummary1.campaigns.find(c => c.id === lockCampId);
+    assert(
+      lockCampRow1 &&
+      lockCampRow1.deliveries_completed === false &&
+      lockCampRow1.can_pay_pm === false &&
+      lockCampRow1.payout_blocked === true,
+      'RESUMEN PM BLOQUEADO: Campaña sin entregas marca deliveries_completed=false y payout_blocked=true'
+    );
+
+    // 33.2 Intentar pagar al PM con 0 entregas (con campaign_id y sin campaign_id) -> 400 Bloqueado
+    const blockPay0Res = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: 5,
+      server_id: lockSrvId,
+      campaign_id: lockCampId,
+      amount: 180.00,
+      concept: 'Intento prematuro de pago al PM'
+    }, adminToken);
+    assert(blockPay0Res.status === 400 && /bloqueado/i.test(blockPay0Res.data.error), 'BLOQUEO PAGO PM (0 ENTREGAS): Rechaza pago por campaña sin entregas (400)');
+
+    const blockPaySrvRes = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: 5,
+      server_id: lockSrvId,
+      amount: 180.00,
+      concept: 'Intento pago general servidor sin entregas'
+    }, adminToken);
+    assert(blockPaySrvRes.status === 400 && /bloqueado/i.test(blockPaySrvRes.data.error), 'BLOQUEO PAGO PM (SERVIDOR): Rechaza pago general cuando no hay entregas completadas (400)');
+
+    // 33.3 Subir 1/2 entregas y aprobar -> sigue bloqueado por entrega incompleta
+    const lockEv1 = await makeRequest('POST', '/api/evidences', {
+      campaign_id: lockCampId,
+      type: 'stream',
+      platform: 'Kick',
+      content_url: 'https://kick.com/dragonslayer/v/lock-1',
+      activity_date: '2026-12-19',
+      duration_minutes: 120
+    }, creatorToken);
+    await makeRequest('PUT', `/api/evidences/${lockEv1.data.id}/review`, { status: 'approved' }, pmToken);
+
+    const blockPay1Res = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: 5,
+      server_id: lockSrvId,
+      campaign_id: lockCampId,
+      amount: 180.00,
+      concept: 'Intento con entrega parcial 1/2'
+    }, adminToken);
+    assert(blockPay1Res.status === 400 && /bloqueado/i.test(blockPay1Res.data.error), 'BLOQUEO PAGO PM (1/2 ENTREGAS): Sigue bloqueado hasta completar las 2 entregas (400)');
+
+    // 33.4 Subir entrega 2/2 en revisión -> bloqueado mientras esté en revisión
+    const lockEv2 = await makeRequest('POST', '/api/evidences', {
+      campaign_id: lockCampId,
+      type: 'stream',
+      platform: 'Kick',
+      content_url: 'https://kick.com/dragonslayer/v/lock-2',
+      activity_date: '2026-12-19',
+      duration_minutes: 120
+    }, creatorToken);
+
+    const blockPayReviewRes = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: 5,
+      server_id: lockSrvId,
+      campaign_id: lockCampId,
+      amount: 180.00,
+      concept: 'Intento con entrega en revisión'
+    }, adminToken);
+    assert(blockPayReviewRes.status === 400, 'BLOQUEO PAGO PM (EN REVISIÓN): Bloquea pago mientras haya entregas sin aprobar (400)');
+
+    // 33.5 Aprobar entrega 2/2 -> ahora sí se desbloquea el pago al PM
+    await makeRequest('PUT', `/api/evidences/${lockEv2.data.id}/review`, { status: 'approved' }, pmToken);
+
+    const pmUnlockSummary = (await makeRequest('GET', '/api/financials/pms-summary?pm_id=5', null, adminToken)).data.pms[0];
+    const unlockedCampRow = pmUnlockSummary.campaigns.find(c => c.id === lockCampId);
+    assert(
+      unlockedCampRow &&
+      unlockedCampRow.deliveries_completed === true &&
+      unlockedCampRow.can_pay_pm === true &&
+      unlockedCampRow.payout_blocked === false,
+      'DESBLOQUEO PM: Al aprobar las 2/2 entregas habilita can_pay_pm=true'
+    );
+
+    const allowPayRes = await makeRequest('POST', '/api/financials/pm-payout', {
+      pm_id: 5,
+      server_id: lockSrvId,
+      campaign_id: lockCampId,
+      amount: 180.00,
+      concept: 'Honorario Campaña Bloqueo PM Hasta Entregas',
+      payment_reference: 'PM-UNLOCK-2026'
+    }, adminToken);
+    assert(allowPayRes.status === 201 && allowPayRes.data.transaction.amount === 180.00, 'PAGO PM HABILITADO: Liquidación de $180 procesada al completar todas las entregas (201)');
+
+    // 34. CONFIGURACIONES DE SEGURIDAD Y PROTECCIÓN ANTI-INTRUSIÓN
+    console.log('\n--- 34. Seguridad: Sin Credenciales, JWT Forjado, 2FA, Headers y Bloqueos ---');
+
+    const jwtLib = require('jsonwebtoken');
+
+    // 34.1 Bloqueo estricto sin credenciales (401) en todos los endpoints privados críticos
+    const privateEndpoints = [
+      '/api/auth/me',
+      '/api/users',
+      '/api/servers',
+      '/api/campaigns',
+      '/api/creators',
+      '/api/evidences',
+      '/api/metrics/dashboard',
+      '/api/metrics/reports',
+      '/api/financials/servers',
+      '/api/financials/pms-summary',
+      '/api/contracts',
+      '/api/audit',
+      '/api/notifications',
+      '/api/referrals'
+    ];
+    let allProtected = true;
+    for (const ep of privateEndpoints) {
+      const r = await makeRequest('GET', ep);
+      if (r.status !== 401) {
+        allProtected = false;
+        console.error('Endpoint sin protección 401:', ep, r.status);
+      }
+    }
+    assert(allProtected, 'SIN CREDENCIALES (401): Todos los endpoints privados rechazan peticiones anónimas');
+
+    // 34.2 Token forjado con antiguo secreto por defecto o alg:none o 2fa temp_token es rechazado
+    const forgedLegacyJwt = jwtLib.sign(
+      { id: 1, role: 'super_admin', token_type: 'access', token_version: 1 },
+      'pmforgex_secret_key_2026_production_grade',
+      { algorithm: 'HS256', expiresIn: '1h' }
+    );
+    const forgedRes = await makeRequest('GET', '/api/users', null, forgedLegacyJwt);
+    assert(forgedRes.status === 403, 'JWT SECRET SEGURO: Rechaza tokens firmados con la antigua clave por defecto (403)');
+
+    const step1TempOnly = await makeRequest('POST', '/api/auth/login', {
+      identifier: 'admin',
+      password: 'PMForgeX2026!Admin'
+    });
+    const misuseTempRes = await makeRequest('GET', '/api/users', null, step1TempOnly.data.temp_token);
+    assert(misuseTempRes.status === 403, 'CONFUSIÓN DE TOKEN: Rechaza usar temp_token 2FA como Bearer de acceso (403)');
+
+    // 34.3 Exponer dev_otp en pruebas locales y ocultarlo automáticamente en producción
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevAllowDevOtp = process.env.ALLOW_DEV_OTP;
+    delete process.env.ALLOW_DEV_OTP;
+    process.env.NODE_ENV = 'production';
+    const noLeakLoginRes = await makeRequest('POST', '/api/auth/login', {
+      identifier: 'admin',
+      password: 'PMForgeX2026!Admin'
+    });
+    process.env.NODE_ENV = 'development';
+    const devPinVisibleRes = await makeRequest('POST', '/api/auth/login', {
+      identifier: 'admin',
+      password: 'PMForgeX2026!Admin'
+    });
+    process.env.NODE_ENV = prevNodeEnv || '';
+    if (!prevNodeEnv) delete process.env.NODE_ENV;
+    process.env.ALLOW_DEV_OTP = prevAllowDevOtp;
+    assert(
+      noLeakLoginRes.status === 200 &&
+      noLeakLoginRes.data.requires_2fa === true &&
+      noLeakLoginRes.data.dev_otp === undefined &&
+      devPinVisibleRes.status === 200 &&
+      typeof devPinVisibleRes.data.dev_otp === 'string' &&
+      devPinVisibleRes.data.dev_otp.length === 6,
+      'PROTECCIÓN 2FA: Oculta dev_otp en producción y muestra PIN de 6 dígitos en modo pruebas'
+    );
+
+    // 34.4 Bloqueo tras 5 intentos fallidos de OTP (invalida código actual)
+    const freshOtpLogin = await makeRequest('POST', '/api/auth/login', {
+      identifier: 'pm.carlos',
+      password: 'PMForgeX2026!PM1'
+    });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await makeRequest('POST', '/api/auth/verify-2fa', {
+        temp_token: freshOtpLogin.data.temp_token,
+        otp_code: '000000'
+      });
+    }
+    const afterLockOtpRes = await makeRequest('POST', '/api/auth/verify-2fa', {
+      temp_token: freshOtpLogin.data.temp_token,
+      otp_code: freshOtpLogin.data.dev_otp
+    });
+    assert(
+      afterLockOtpRes.status === 401 || afterLockOtpRes.status === 429,
+      'BLOQUEO OTP: Tras 5 códigos erróneos el OTP queda invalidado incluso con el código correcto'
+    );
+
+    // 34.5 Bloqueo anti fuerza bruta en Login (429 tras 8 intentos fallidos seguidos)
+    let bruteStatus = 0;
+    for (let i = 0; i < 9; i++) {
+      const bf = await makeRequest('POST', '/api/auth/login', {
+        identifier: 'intruder.bruteforce.test',
+        password: 'WrongPassword!' + i
+      });
+      bruteStatus = bf.status;
+    }
+    assert(bruteStatus === 429, 'ANTI FUERZA BRUTA: Bloquea con 429 Too Many Requests tras intentos fallidos repetidos');
+
+    // 34.6 Revocación inmediata de JWT al cambiar contraseña (token_version)
+    const revUserRes = await makeRequest('POST', '/api/users', {
+      username: 'sec_revoke_user',
+      email: 'sec_revoke@pmforgex.com',
+      password: 'Password123!',
+      full_name: 'Sec Revoke Test',
+      role: 'pm'
+    }, adminToken);
+    assert(revUserRes.status === 201, 'USUARIO REVOCACIÓN: Usuario temporal creado');
+    const revLogin1 = await doFullLogin('sec_revoke_user', 'Password123!');
+    const oldSessionToken = revLogin1.data.token;
+    const chgPwdRes = await makeRequest('POST', '/api/auth/change-password', {
+      current_password: 'Password123!',
+      new_password: 'NewPassword456!'
+    }, oldSessionToken);
+    assert(chgPwdRes.status === 200, 'CAMBIO CONTRASEÑA: Actualizada exitosamente');
+    const useOldTokenRes = await makeRequest('GET', '/api/auth/me', null, oldSessionToken);
+    assert(useOldTokenRes.status === 401, 'REVOCACIÓN JWT: Token antiguo queda rechazado (401) tras cambiar contraseña');
+
+    // 34.7 Cabeceras de seguridad HTTP y bloqueo de archivos peligrosos en /uploads
+    const healthAndHeaders = await new Promise((resolve, reject) => {
+      http.get(`http://localhost:${PORT}/api/health`, (res) => {
+        res.resume();
+        resolve({ status: res.statusCode, headers: res.headers });
+      }).on('error', reject);
+    });
+    assert(
+      healthAndHeaders.status === 200 &&
+      healthAndHeaders.headers['x-content-type-options'] === 'nosniff' &&
+      healthAndHeaders.headers['x-frame-options'] === 'DENY' &&
+      !healthAndHeaders.headers['x-powered-by'] &&
+      Boolean(healthAndHeaders.headers['content-security-policy']),
+      'HEADERS SEGURIDAD: Expone nosniff, X-Frame-Options DENY, CSP y oculta X-Powered-By'
+    );
+
+    const maliciousUploadExt = await makeRequest('GET', '/uploads/xss-payload.html');
+    assert(maliciousUploadExt.status === 403, 'UPLOADS SEGUROS: Bloquea servir archivos .html/.svg/.js desde /uploads (403)');
 
   } catch (err) {
     console.error('Error durante ejecución de pruebas:', err);

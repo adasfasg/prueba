@@ -55,23 +55,48 @@ function getPrivateCreators(req, res) {
 
   const creators = db.prepare(query).all(...params);
 
-  // Determinar creadores a cargo del PM
-  let pmAssignedCreatorIds = new Set();
+  // Determinar creadores a cargo del PM (por servidor o por campaña asignada)
+  const pmAssignedCreatorIds = new Set();
+  const pmCampaignCreatorIds = new Set();
+  const pmCampaignNamesMap = new Map();
+
   if (role === 'pm') {
-    const assignedRows = db.prepare(`
-      SELECT sc.creator_id FROM server_creators sc
+    const campaignCreatorRows = db.prepare(`
+      SELECT DISTINCT cc.creator_id, c.id as campaign_id, c.name as campaign_name
+      FROM campaign_creators cc
+      JOIN campaigns c ON cc.campaign_id = c.id
+      JOIN servers s ON c.server_id = s.id
+      WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
+        AND (
+          c.pm_user_id = ?
+          OR EXISTS (SELECT 1 FROM campaign_pms cpm WHERE cpm.campaign_id = c.id AND cpm.pm_id = ?)
+          OR (
+            NOT EXISTS (SELECT 1 FROM campaign_pms cpm2 WHERE cpm2.campaign_id = c.id)
+            AND c.pm_user_id IS NULL
+            AND (s.pm_user_id = ? OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active'))
+          )
+        )
+    `).all(userId, userId, userId, userId);
+
+    for (const row of campaignCreatorRows) {
+      pmCampaignCreatorIds.add(row.creator_id);
+      pmAssignedCreatorIds.add(row.creator_id);
+      if (!pmCampaignNamesMap.has(row.creator_id)) {
+        pmCampaignNamesMap.set(row.creator_id, []);
+      }
+      if (row.campaign_name && !pmCampaignNamesMap.get(row.creator_id).includes(row.campaign_name)) {
+        pmCampaignNamesMap.get(row.creator_id).push(row.campaign_name);
+      }
+    }
+
+    const serverCreatorRows = db.prepare(`
+      SELECT DISTINCT sc.creator_id FROM server_creators sc
       JOIN servers s ON sc.server_id = s.id
       WHERE (s.pm_user_id = ? OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active'))
         AND sc.status = 'active' AND s.deleted_at IS NULL
-      UNION
-      SELECT cc.creator_id FROM campaign_creators cc
-      JOIN campaigns c ON cc.campaign_id = c.id
-      LEFT JOIN servers s ON c.server_id = s.id
-      WHERE (c.pm_user_id = ? OR s.pm_user_id = ? OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active'))
-        AND c.deleted_at IS NULL
-    `).all(userId, userId, userId, userId, userId);
+    `).all(userId, userId);
 
-    assignedRows.forEach(r => pmAssignedCreatorIds.add(r.creator_id));
+    serverCreatorRows.forEach(r => pmAssignedCreatorIds.add(r.creator_id));
   }
 
   const formatted = creators.map(c => {
@@ -82,7 +107,7 @@ function getPrivateCreators(req, res) {
     try { platforms = JSON.parse(c.platforms || '[]'); } catch (e) {}
     try { social_links = JSON.parse(c.social_links || '{}'); } catch (e) {}
 
-    const isUnderCharge = (role === 'super_admin' || role === 'director_ops' || role === 'director_creators')
+    const isUnderCharge = (role === 'super_admin' || role === 'director_ops' || role === 'director_pms' || role === 'director_creators')
       ? true 
       : (role === 'pm' ? pmAssignedCreatorIds.has(c.user_id) : false);
 
@@ -107,14 +132,16 @@ function getPrivateCreators(req, res) {
       platforms,
       social_links,
       is_under_charge: isUnderCharge,
+      in_pm_campaigns: role === 'pm' ? pmCampaignCreatorIds.has(c.user_id) : isUnderCharge,
+      pm_campaigns: role === 'pm' ? (pmCampaignNamesMap.get(c.user_id) || []) : [],
       assigned_servers: serverDetails,
       delivery_success_rate: successRate,
       total_hours_streamed: (c.total_minutes_streamed / 60).toFixed(1),
       avg_duration_hours: Number(((c.avg_duration_minutes || 0) / 60).toFixed(1))
     };
 
-    // Strip sensitive financials if user is NOT Super Admin
-    if (role !== 'super_admin' && role !== 'director_creators') {
+    // Strip sensitive financials if user is NOT Super Admin / Directors
+    if (role !== 'super_admin' && role !== 'director_creators' && role !== 'director_pms') {
       delete result.hourly_rate_internal;
       delete result.fixed_rate_internal;
       delete result.commission_percentage;
@@ -123,9 +150,11 @@ function getPrivateCreators(req, res) {
     return result;
   });
 
-  // Filtrar si el PM solicitó únicamente 'my_creators'
+  // Filtrar según scope solicitado por el PM
   let results = formatted;
-  if (scope === 'my_creators') {
+  if (scope === 'my_campaigns') {
+    results = results.filter(c => c.in_pm_campaigns);
+  } else if (scope === 'my_creators') {
     results = results.filter(c => c.is_under_charge);
   }
 
@@ -186,7 +215,7 @@ function getCreatorEvidences(req, res) {
       if (ev.evidence_screenshots) screenshots = [ev.evidence_screenshots];
     }
 
-    const canSeeInternalNotes = role === 'super_admin' || role === 'director_ops' || (role === 'pm' && ev.pm_user_id === userId);
+    const canSeeInternalNotes = role === 'super_admin' || role === 'director_ops' || role === 'director_pms' || (role === 'pm' && ev.pm_user_id === userId);
 
     return {
       ...ev,
@@ -227,8 +256,15 @@ function updateCreatorProfile(req, res) {
       SELECT cc.creator_id FROM campaign_creators cc
       JOIN campaigns c ON cc.campaign_id = c.id
       LEFT JOIN servers s ON c.server_id = s.id
-      WHERE cc.creator_id = ? AND (c.pm_user_id = ? OR s.pm_user_id = ? OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active')) AND c.deleted_at IS NULL
-    `).get(existing.user_id, userId, userId, existing.user_id, userId, userId, userId);
+      WHERE cc.creator_id = ?
+        AND (
+          c.pm_user_id = ?
+          OR EXISTS (SELECT 1 FROM campaign_pms cpm WHERE cpm.campaign_id = c.id AND cpm.pm_id = ?)
+          OR s.pm_user_id = ?
+          OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active')
+        )
+        AND c.deleted_at IS NULL
+    `).get(existing.user_id, userId, userId, existing.user_id, userId, userId, userId, userId);
 
     if (!underCharge) {
       return res.status(403).json({ 

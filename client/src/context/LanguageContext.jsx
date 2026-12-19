@@ -5,10 +5,12 @@ const LanguageContext = createContext();
 export const translations = {
   es: {
     nav: {
+      brandTagline: 'AGENCIA GAMING & SERVIDORES',
       home: 'Inicio',
       about: '¿Quiénes somos?',
       services: 'Servicios',
       webDesign: 'Diseño Web',
+      newBadge: 'Nuevo',
       howItWorks: 'Cómo Funciona',
       contact: 'Contacto',
       login: 'Acceso Plataforma',
@@ -122,10 +124,12 @@ export const translations = {
   },
   en: {
     nav: {
+      brandTagline: 'GAMING & SERVER AGENCY',
       home: 'Home',
       about: 'About Us',
       services: 'Services',
       webDesign: 'Web Design',
+      newBadge: 'New',
       howItWorks: 'How It Works',
       contact: 'Contact',
       login: 'Portal Access',

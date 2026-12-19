@@ -3,6 +3,7 @@ import DashboardLayout from '../../components/DashboardLayout';
 import GroupedCampaignsView from '../../components/GroupedCampaignsView';
 import MultiSelectDropdown from '../../components/MultiSelectDropdown';
 import ReferralReportsReviewPanel from '../../components/ReferralReportsReviewPanel';
+import GameSelector from '../../components/GameSelector';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Server, Target, FileCheck, Users, CheckCircle2, XCircle, 
@@ -18,6 +19,7 @@ export default function PMDashboard() {
   const [evidences, setEvidences] = useState([]);
   const [referralReports, setReferralReports] = useState([]);
   const [creators, setCreators] = useState([]);
+  const [myCampaignCreators, setMyCampaignCreators] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Review Modal state
@@ -69,12 +71,13 @@ export default function PMDashboard() {
     setLoading(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [mRes, sRes, cRes, eRes, crRes, refRes] = await Promise.all([
+      const [mRes, sRes, cRes, eRes, crRes, myCrRes, refRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/servers', { headers }),
         fetch('/api/campaigns', { headers }),
         fetch('/api/evidences', { headers }),
         fetch('/api/creators', { headers }),
+        fetch('/api/creators?scope=my_campaigns', { headers }),
         fetch('/api/referrals', { headers })
       ]);
 
@@ -83,6 +86,7 @@ export default function PMDashboard() {
       if (cRes.ok) setCampaigns(await cRes.json());
       if (eRes.ok) setEvidences(await eRes.json());
       if (crRes.ok) setCreators(await crRes.json());
+      if (myCrRes && myCrRes.ok) setMyCampaignCreators(await myCrRes.json());
       if (refRes && refRes.ok) setReferralReports(await refRes.json());
     } catch (err) {
       console.error(err);
@@ -720,17 +724,20 @@ export default function PMDashboard() {
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-lg font-bold text-white font-heading">Creadores Asignados a tus Servidores</h3>
-              <p className="text-xs text-slate-400">Haz clic en cualquier streamer para consultar su ficha técnica, historial de entregas o modificar sus datos.</p>
+              <h3 className="text-lg font-bold text-white font-heading">Streamers en tus Campañas</h3>
+              <p className="text-xs text-slate-400">Visualiza únicamente los streamers vinculados a tus campañas activas o asignadas. Haz clic para ver su ficha o entregas.</p>
             </div>
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+              {myCampaignCreators.length} Streamers
+            </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {creators.length === 0 ? (
+            {myCampaignCreators.length === 0 ? (
               <div className="col-span-3 p-8 text-center bg-slate-900 border border-slate-800 rounded-2xl text-slate-400 text-xs">
-                No hay creadores asignados actualmente a tus servidores.
+                No tienes streamers asignados en tus campañas actualmente.
               </div>
             ) : (
-              creators.map(c => (
+              myCampaignCreators.map(c => (
                 <div 
                   key={c.id || c.user_id} 
                   onClick={() => handleOpenCreatorDetail(c)}
@@ -744,12 +751,19 @@ export default function PMDashboard() {
                         <span className="text-[10px] text-amber-400">{c.total_hours_streamed || 0}h transmitidas</span>
                       </div>
                     </div>
-                    {c.is_under_charge && (
-                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                        A tu cargo
-                      </span>
-                    )}
+                    <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      En campaña
+                    </span>
                   </div>
+                  {Array.isArray(c.pm_campaigns) && c.pm_campaigns.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {c.pm_campaigns.map((campName, idx) => (
+                        <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-[10px] text-slate-300">
+                          {campName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <p className="text-xs text-slate-400 line-clamp-2">{c.bio || 'Sin biografía registrada.'}</p>
                   <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-amber-400 font-bold">
                     <span>Ver Ficha y Entregas</span>
@@ -1716,16 +1730,12 @@ export default function PMDashboard() {
               </div>
 
               <div>
-                <label className="block text-slate-300 font-bold mb-1">Videojuegos Principales (separados por coma)</label>
-                <input
-                  type="text"
-                  value={Array.isArray(editCreatorForm.games) ? editCreatorForm.games.join(', ') : editCreatorForm.games}
-                  onChange={e => setEditCreatorForm({ 
-                    ...editCreatorForm, 
-                    games: e.target.value.split(',').map(s => s.trim()).filter(Boolean) 
-                  })}
-                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:outline-none focus:border-amber-500"
-                  placeholder="Metin2, MU Online, Lineage 2"
+                <label className="block text-slate-300 font-bold mb-1.5">Videojuegos Principales</label>
+                <GameSelector
+                  value={editCreatorForm.games}
+                  onChange={(nextGames) => setEditCreatorForm({ ...editCreatorForm, games: nextGames })}
+                  multiple={true}
+                  returnType="array"
                 />
               </div>
 

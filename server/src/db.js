@@ -37,6 +37,7 @@ function initSchema() {
       phone TEXT,
       notes TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      token_version INTEGER NOT NULL DEFAULT 1,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       deleted_at DATETIME NULL
     );
@@ -48,6 +49,7 @@ function initSchema() {
       otp_code TEXT NOT NULL,
       expires_at DATETIME NOT NULL,
       used INTEGER DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -439,6 +441,20 @@ function initSchema() {
     }
   } catch (err) {
     console.error('[DB Migration error]:', err.message);
+  }
+
+  // Migration: Ensure security columns exist in users & login_otps
+  try {
+    const uCols = db.prepare('PRAGMA table_info(users)').all();
+    if (uCols && !uCols.some(c => c.name === 'token_version')) {
+      db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;');
+    }
+    const otpCols = db.prepare('PRAGMA table_info(login_otps)').all();
+    if (otpCols && !otpCols.some(c => c.name === 'attempts')) {
+      db.exec('ALTER TABLE login_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;');
+    }
+  } catch (err) {
+    console.error('[DB Security Migration error]:', err.message);
   }
 
   // Migration: Ensure extended engagement columns exist in activity_evidences

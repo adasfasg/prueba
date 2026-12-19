@@ -130,7 +130,7 @@ export default function LandingPage() {
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-7xl h-[600px] bg-gradient-to-b from-amber-500/10 via-orange-500/5 to-transparent rounded-full blur-[120px] pointer-events-none" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-          <div className="text-center max-w-4xl mx-auto">
+          <div className="text-center max-w-5xl mx-auto">
             
             {/* Official Badge (Requerimiento Página 1) */}
             <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-slate-900 border border-amber-500/30 shadow-lg shadow-amber-500/10 mb-8 animate-in fade-in slide-in-from-top-4 duration-500">
@@ -141,22 +141,22 @@ export default function LandingPage() {
             </div>
 
             {/* Main Headline (Requerimiento Página 1) */}
-            <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold font-heading tracking-tight leading-[1.08] text-white">
+            <h1 className="text-3xl sm:text-5xl lg:text-6xl xl:text-[64px] font-extrabold font-heading tracking-tight leading-[1.1] text-white">
               {lang === 'es' ? (
                 <>
-                  Conectamos creadores. <br />
-                  <span className="bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
+                  <span className="block sm:whitespace-nowrap">Conectamos creadores.</span>
+                  <span className="block sm:whitespace-nowrap bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
                     Impulsamos servidores.
-                  </span> <br />
-                  Medimos resultados.
+                  </span>
+                  <span className="block sm:whitespace-nowrap">Medimos resultados.</span>
                 </>
               ) : (
                 <>
-                  Connecting creators. <br />
-                  <span className="bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
+                  <span className="block sm:whitespace-nowrap">Connecting creators.</span>
+                  <span className="block sm:whitespace-nowrap bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
                     Empowering servers.
-                  </span> <br />
-                  Measuring results.
+                  </span>
+                  <span className="block sm:whitespace-nowrap">Measuring results.</span>
                 </>
               )}
             </h1>

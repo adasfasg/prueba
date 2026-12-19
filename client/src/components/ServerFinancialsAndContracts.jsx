@@ -12,10 +12,12 @@ export default function ServerFinancialsAndContracts({
   creators = [],
   pms = [],
   token,
-  userRole = 'super_admin'
+  userRole = 'super_admin',
+  canManagePayments = userRole !== 'director_pms'
 }) {
   const [financialData, setFinancialData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [timeRange, setTimeRange] = useState('all'); // 'all', '30d', '7d'
   const [selectedServerFilter, setSelectedServerFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,12 +65,19 @@ export default function ServerFinancialsAndContracts({
   // Fetch financial report
   const loadData = async (range = timeRange) => {
     setLoading(true);
+    setLoadError('');
     try {
       const headers = { Authorization: `Bearer ${token}` };
       const fRes = await fetch(`/api/financials/servers?timeRange=${range}`, { headers });
-      if (fRes.ok) setFinancialData(await fRes.json());
+      if (fRes.ok) {
+        setFinancialData(await fRes.json());
+      } else {
+        const errData = await fRes.json().catch(() => ({}));
+        setLoadError(errData.error || 'No se pudo cargar el informe financiero de servidores.');
+      }
     } catch (err) {
       console.error('Error cargando datos financieros:', err);
+      setLoadError('Error de conexión al cargar el informe financiero.');
     } finally {
       setLoading(false);
     }
@@ -267,7 +276,7 @@ export default function ServerFinancialsAndContracts({
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase().trim();
       list = list.filter(s => 
-        s.server_name.toLowerCase().includes(q) ||
+        (s.server_name || '').toLowerCase().includes(q) ||
         (s.game && s.game.toLowerCase().includes(q)) ||
         (s.pm && s.pm.name && s.pm.name.toLowerCase().includes(q)) ||
         (s.owner && s.owner.name && s.owner.name.toLowerCase().includes(q))
@@ -328,14 +337,20 @@ export default function ServerFinancialsAndContracts({
           </div>
 
           {/* Action buttons */}
-          <button
-            onClick={() => handleOpenIncomeModal()}
-            className="px-3.5 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-            title="Registrar pago de apertura recibido de un servidor"
-          >
-            <TrendingUp className="w-4 h-4" />
-            <span>+ Ingreso Apertura</span>
-          </button>
+          {canManagePayments ? (
+            <button
+              onClick={() => handleOpenIncomeModal()}
+              className="px-3.5 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+              title="Registrar pago de apertura recibido de un servidor"
+            >
+              <TrendingUp className="w-4 h-4" />
+              <span>+ Ingreso Apertura</span>
+            </button>
+          ) : (
+            <span className="px-3 py-1.5 bg-slate-800/80 border border-slate-700 text-amber-300 rounded-xl text-xs font-bold">
+              Solo Visualización Financiera
+            </span>
+          )}
         </div>
       </div>
 
@@ -443,6 +458,13 @@ export default function ServerFinancialsAndContracts({
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-2xl text-xs text-red-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
       {/* ================= TARJETAS POR SERVIDOR ================= */}
       {filteredServerReports.length === 0 ? (
         <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl space-y-3">
@@ -451,19 +473,26 @@ export default function ServerFinancialsAndContracts({
           <p className="text-xs text-slate-400 max-w-md mx-auto">
             Registra los ingresos de apertura de tus servidores o asigna campañas con presupuesto para comenzar a calcular las ganancias.
           </p>
-          <div className="flex justify-center gap-2 pt-2">
-            <button
-              onClick={() => handleOpenIncomeModal()}
-              className="px-4 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold"
-            >
-              + Registrar Ingreso de Apertura
-            </button>
-          </div>
+          {canManagePayments && (
+            <div className="flex justify-center gap-2 pt-2">
+              <button
+                onClick={() => handleOpenIncomeModal()}
+                className="px-4 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold"
+              >
+                + Registrar Ingreso de Apertura
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
           {filteredServerReports.map(srv => {
-            const fin = srv.financials;
+            const fin = srv.financials || {};
+            const paidEvidencesList = srv.breakdown?.paid_streamers || srv.breakdown?.paid_evidences || [];
+            const manualAndPmExpenses = srv.breakdown?.expenses || [
+              ...(srv.breakdown?.pm_expenses || []),
+              ...(srv.breakdown?.manual_streamer_expenses || [])
+            ];
             const isExpanded = !!expandedServers[srv.server_id];
 
             return (
@@ -514,16 +543,18 @@ export default function ServerFinancialsAndContracts({
                   </div>
 
                   {/* Acciones de Servidor */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleOpenIncomeModal(srv.server_id)}
-                      className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      title="Registrar pago recibido para este servidor"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>+ Ingreso</span>
-                    </button>
-                  </div>
+                  {canManagePayments && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => handleOpenIncomeModal(srv.server_id)}
+                        className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        title="Registrar pago recibido para este servidor"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ Ingreso</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-5 sm:p-6 space-y-6">
@@ -544,7 +575,7 @@ export default function ServerFinancialsAndContracts({
                     <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">Ingresos Totales</span>
                       <span className="text-base font-extrabold text-emerald-400 font-mono mt-0.5 block">
-                        +${fin.total_income.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        +${(fin.total_income ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </span>
                       <span className="text-[10px] text-slate-500">Cobros apertura</span>
                     </div>
@@ -562,7 +593,7 @@ export default function ServerFinancialsAndContracts({
                     <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">Gasto Streamers</span>
                       <span className="text-base font-extrabold text-orange-400 font-mono mt-0.5 block">
-                        -${fin.streamers_expense.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        -${(fin.total_streamers_expense ?? fin.streamers_expense ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </span>
                       <span className="text-[10px] text-slate-500">Directos liquidados</span>
                     </div>
@@ -571,7 +602,7 @@ export default function ServerFinancialsAndContracts({
                     <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">Gastos Totales</span>
                       <span className="text-base font-extrabold text-rose-400 font-mono mt-0.5 block">
-                        -${fin.total_expenses.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        -${(fin.total_expenses ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </span>
                       <span className="text-[10px] text-slate-500">PMs + Streamers</span>
                     </div>
@@ -582,7 +613,7 @@ export default function ServerFinancialsAndContracts({
                       <span className={`text-base font-black font-mono mt-0.5 block ${
                         fin.net_profit >= 0 ? 'text-white' : 'text-red-400'
                       }`}>
-                        ${fin.net_profit.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        ${(fin.net_profit ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </span>
                       <span className="text-[10px] text-emerald-400 font-bold">
                         Eficiencia: {fin.profit_margin_percentage}%
@@ -651,7 +682,7 @@ export default function ServerFinancialsAndContracts({
 
                             <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800">
                               <span>Margen: <strong className={camp.is_profitable ? 'text-emerald-400' : 'text-red-400'}>{camp.profit_margin_percentage}%</strong></span>
-                              <span>Vistas: <strong className="text-amber-400">{camp.total_views.toLocaleString()}</strong> ({camp.hours_streamed}h)</span>
+                              <span>Vistas: <strong className="text-amber-400">{(camp.total_views ?? 0).toLocaleString()}</strong> ({camp.hours_streamed || 0}h)</span>
                             </div>
                           </div>
                         ))}
@@ -703,24 +734,28 @@ export default function ServerFinancialsAndContracts({
                                       <td className="py-2">{inc.payment_method}</td>
                                       <td className="py-2 text-right font-bold text-emerald-400 font-mono">+${inc.amount}</td>
                                       <td className="py-2 text-center">
-                                        <div className="flex items-center justify-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenEditTransaction(inc)}
-                                            className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
-                                            title="Editar Ingreso"
-                                          >
-                                            <Edit2 className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleDeleteTransaction(inc.id, inc.concept)}
-                                            className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
-                                            title="Anular Ingreso"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        </div>
+                                        {canManagePayments ? (
+                                          <div className="flex items-center justify-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOpenEditTransaction(inc)}
+                                              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
+                                              title="Editar Ingreso"
+                                            >
+                                              <Edit2 className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteTransaction(inc.id, inc.concept)}
+                                              className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
+                                              title="Anular Ingreso"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <span className="text-[10px] text-slate-500">-</span>
+                                        )}
                                       </td>
                                     </tr>
                                   ))}
@@ -733,7 +768,7 @@ export default function ServerFinancialsAndContracts({
                         {/* Streamer Evidences Paid table */}
                         <div className="pt-2 border-t border-slate-800">
                           <h6 className="font-bold text-orange-400 uppercase text-[10px] mb-2">Liquidaciones de Directos a Streamers</h6>
-                          {(srv.breakdown?.paid_evidences || []).length === 0 ? (
+                          {paidEvidencesList.length === 0 ? (
                             <span className="text-slate-500 italic text-[11px]">No hay directos liquidados en este servidor aún.</span>
                           ) : (
                             <div className="overflow-x-auto">
@@ -750,7 +785,7 @@ export default function ServerFinancialsAndContracts({
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/50">
-                                  {srv.breakdown.paid_evidences.map(ev => (
+                                  {paidEvidencesList.map(ev => (
                                     <tr key={ev.id}>
                                       <td className="py-2 text-slate-400">{ev.paid_at?.split(' ')[0] || ev.activity_date}</td>
                                       <td className="py-2 font-medium text-white">{ev.creator_alias || ev.creator_name}</td>
@@ -759,24 +794,28 @@ export default function ServerFinancialsAndContracts({
                                       <td className="py-2 font-mono text-slate-400">{ev.payment_reference || '-'}</td>
                                       <td className="py-2 text-right font-bold text-orange-400 font-mono">-${ev.payout_amount}</td>
                                       <td className="py-2 text-center">
-                                        <div className="flex items-center justify-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenEditEvidencePay(ev)}
-                                            className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
-                                            title="Editar Liquidación"
-                                          >
-                                            <Edit2 className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleRevertEvidencePayment(ev.id, ev.creator_alias || ev.creator_name, ev.payout_amount)}
-                                            className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
-                                            title="Anular Liquidación de Entrega"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        </div>
+                                        {canManagePayments ? (
+                                          <div className="flex items-center justify-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOpenEditEvidencePay(ev)}
+                                              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
+                                              title="Editar Liquidación"
+                                            >
+                                              <Edit2 className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRevertEvidencePayment(ev.id, ev.creator_alias || ev.creator_name, ev.payout_amount)}
+                                              className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
+                                              title="Anular Liquidación de Entrega"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <span className="text-[10px] text-slate-500">-</span>
+                                        )}
                                       </td>
                                     </tr>
                                   ))}
@@ -789,7 +828,7 @@ export default function ServerFinancialsAndContracts({
                         {/* General Expenses table */}
                         <div className="pt-2 border-t border-slate-800">
                           <h6 className="font-bold text-slate-400 uppercase text-[10px] mb-2">Gastos Manuales & Liquidaciones Operativas</h6>
-                          {(srv.breakdown?.expenses || []).length === 0 ? (
+                          {manualAndPmExpenses.length === 0 ? (
                             <span className="text-slate-500 italic text-[11px]">No hay gastos manuales registrados.</span>
                           ) : (
                             <div className="overflow-x-auto">
@@ -806,39 +845,47 @@ export default function ServerFinancialsAndContracts({
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/50">
-                                  {srv.breakdown.expenses.map(exp => (
+                                  {manualAndPmExpenses.map(exp => (
                                     <tr key={exp.id}>
                                       <td className="py-2 text-slate-400">{exp.transaction_date}</td>
                                       <td className="py-2 text-white font-medium">{exp.concept}</td>
                                       <td className="py-2 text-slate-300">{exp.recipient_or_payer_name || '-'}</td>
                                       <td className="py-2">
                                         <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold ${
-                                          exp.type === 'expense_pm' ? 'bg-blue-500/10 text-blue-400' : 'bg-slate-800 text-slate-400'
+                                          exp.type === 'expense_pm'
+                                            ? 'bg-blue-500/10 text-blue-400'
+                                            : exp.type === 'expense_streamer'
+                                              ? 'bg-orange-500/10 text-orange-400'
+                                              : 'bg-slate-800 text-slate-400'
                                         }`}>
-                                          {exp.type === 'expense_pm' ? 'PM' : 'Operativo'}
+                                          {exp.type === 'expense_pm' ? 'PM' : exp.type === 'expense_streamer' ? 'Streamer' : 'Operativo'}
                                         </span>
                                       </td>
                                       <td className="py-2 font-mono text-slate-400">{exp.payment_reference || '-'}</td>
                                       <td className="py-2 text-right font-bold text-rose-400 font-mono">-${exp.amount}</td>
                                       <td className="py-2 text-center">
-                                        <div className="flex items-center justify-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenEditTransaction(exp)}
-                                            className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
-                                            title="Editar Gasto"
-                                          >
-                                            <Edit2 className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleDeleteTransaction(exp.id, exp.concept)}
-                                            className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
-                                            title="Anular Gasto"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        </div>
+                                        {canManagePayments ? (
+                                          <div className="flex items-center justify-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOpenEditTransaction(exp)}
+                                              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
+                                              title="Editar Gasto"
+                                            >
+                                              <Edit2 className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteTransaction(exp.id, exp.concept)}
+                                              className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
+                                              title="Anular Gasto"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <span className="text-[10px] text-slate-500">-</span>
+                                        )}
                                       </td>
                                     </tr>
                                   ))}

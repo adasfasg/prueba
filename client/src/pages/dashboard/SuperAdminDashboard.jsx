@@ -8,6 +8,7 @@ import MultiSelectDropdown from '../../components/MultiSelectDropdown';
 import ServerReferralConfigFields from '../../components/ServerReferralConfigFields';
 import ReferralReportsReviewPanel from '../../components/ReferralReportsReviewPanel';
 import ReferralRankingAnalytics from '../../components/ReferralRankingAnalytics';
+import GameSelector from '../../components/GameSelector';
 import { useAuth } from '../../context/AuthContext';
 import { 
   ImageIcon, Receipt, Users, Server, Target, Shield, AlertTriangle, CheckCircle2, 
@@ -17,7 +18,11 @@ import {
 } from 'lucide-react';
 
 export default function SuperAdminDashboard() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const userRole = user?.role || 'super_admin';
+  const isDirectorPm = userRole === 'director_pms';
+  const canManagePayments = !isDirectorPm;
+  const canManageUsers = !isDirectorPm;
   const [activeTab, setActiveTab] = useState('overview');
   const [metrics, setMetrics] = useState(null);
   const [users, setUsers] = useState([]);
@@ -29,6 +34,11 @@ export default function SuperAdminDashboard() {
 
     // Evidences & Payouts State
   const [evidences, setEvidences] = useState([]);
+  const [campaignPayouts, setCampaignPayouts] = useState([]);
+  const [campaignPayModalOpen, setCampaignPayModalOpen] = useState(false);
+  const [selectedCampaignPayout, setSelectedCampaignPayout] = useState(null);
+  const [campaignPayForm, setCampaignPayForm] = useState({ payout_amount: '', payment_reference: '', payment_notes: '' });
+  const [campaignPaySubmitting, setCampaignPaySubmitting] = useState(false);
   const [evidenceFilter, setEvidenceFilter] = useState('all'); // 'all', 'approved', 'paid', 'review', 'rejected'
   const [evidenceSearch, setEvidenceSearch] = useState('');
   const [payModalOpen, setPayModalOpen] = useState(false);
@@ -48,6 +58,7 @@ export default function SuperAdminDashboard() {
   const [reportSearch, setReportSearch] = useState('');
   const [reportServerFilter, setReportServerFilter] = useState('all');
   const [reportStatusFilter, setReportStatusFilter] = useState('all');
+  const [reportPlatformFilter, setReportPlatformFilter] = useState('all');
 
     // Server Financial Reports State (P&L por Servidor)
   const [serverFinancials, setServerFinancials] = useState(null);
@@ -109,7 +120,7 @@ export default function SuperAdminDashboard() {
     try {
       const headers = { Authorization: `Bearer ${token}` };
       
-      const [mRes, uRes, sRes, cRes, aRes, crRes, eRes, refRes] = await Promise.all([
+      const [mRes, uRes, sRes, cRes, aRes, crRes, eRes, cpRes, refRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/users', { headers }),
         fetch('/api/servers', { headers }),
@@ -117,6 +128,7 @@ export default function SuperAdminDashboard() {
         fetch('/api/audit?limit=25', { headers }),
         fetch('/api/creators', { headers }),
         fetch('/api/evidences', { headers }),
+        fetch('/api/evidences/campaign-payouts', { headers }),
         fetch('/api/referrals', { headers })
       ]);
 
@@ -127,6 +139,7 @@ export default function SuperAdminDashboard() {
       if (aRes.ok) setAuditLogs(await aRes.json());
       if (crRes.ok) setCreatorsList(await crRes.json());
       if (eRes && eRes.ok) setEvidences(await eRes.json());
+      if (cpRes && cpRes.ok) setCampaignPayouts(await cpRes.json());
       if (refRes && refRes.ok) setReferralReports(await refRes.json());
     } catch (err) {
       console.error(err);
@@ -646,6 +659,52 @@ export default function SuperAdminDashboard() {
     }
   };
 
+  const handleOpenCampaignPayModal = (row) => {
+    setSelectedCampaignPayout(row);
+    setCampaignPayForm({
+      payout_amount: row.pending_payout_amount || 0,
+      payment_reference: `CAMP-${row.campaign_id}-CR-${row.creator_id}-${Math.floor(100 + Math.random() * 900)}`,
+      payment_notes: `Liquidación final de campaña "${row.campaign_name}" (${row.approved_count} entregas revisadas, ${row.approved_payable_hours}h pagables)`
+    });
+    setCampaignPayModalOpen(true);
+  };
+
+  const handleProcessCampaignPayout = async (e) => {
+    e.preventDefault();
+    if (!selectedCampaignPayout) return;
+    setCampaignPaySubmitting(true);
+    try {
+      const res = await fetch('/api/evidences/campaign-payout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          campaign_id: selectedCampaignPayout.campaign_id,
+          creator_id: selectedCampaignPayout.creator_id,
+          payout_amount: campaignPayForm.payout_amount,
+          payment_reference: campaignPayForm.payment_reference,
+          payment_notes: campaignPayForm.payment_notes
+        })
+      });
+      if (res.ok) {
+        setCampaignPayModalOpen(false);
+        setSelectedCampaignPayout(null);
+        fetchData();
+        if (activeTab === 'reports') fetchReports();
+      } else {
+        const err = await res.json();
+        alert(err.error || 'No se pudo liquidar el pago de la campaña.');
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Error de conexión al liquidar campaña.');
+    } finally {
+      setCampaignPaySubmitting(false);
+    }
+  };
+
   const handleProcessPayout = async (e) => {
     e.preventDefault();
     if (!selectedEvidenceForPay) return;
@@ -781,10 +840,16 @@ export default function SuperAdminDashboard() {
   };
 
   // Fetch Reports Metrics
-  const fetchReports = async (range = reportsTimeRange) => {
+  const fetchReports = async (range = reportsTimeRange, platform = reportPlatformFilter) => {
+    const safeRange = typeof range === 'string' ? range : reportsTimeRange;
+    const safePlatform = typeof platform === 'string' ? platform : reportPlatformFilter;
     setReportsLoading(true);
     try {
-      const res = await fetch(`/api/metrics/reports?timeRange=${range}`, {
+      const params = new URLSearchParams({ timeRange: safeRange });
+      if (safePlatform && safePlatform !== 'all') {
+        params.set('platform', safePlatform);
+      }
+      const res = await fetch(`/api/metrics/reports?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
@@ -800,9 +865,9 @@ export default function SuperAdminDashboard() {
 
   useEffect(() => {
     if (activeTab === 'reports') {
-      fetchReports(reportsTimeRange);
+      fetchReports(reportsTimeRange, reportPlatformFilter);
     }
-  }, [activeTab, reportsTimeRange]);
+  }, [activeTab, reportsTimeRange, reportPlatformFilter]);
 
   const reportServerOptions = useMemo(() => {
     const map = new Map();
@@ -853,9 +918,9 @@ export default function SuperAdminDashboard() {
     let filename = `informe_pmforgex_${reportsSubTab}_${dateStr}.csv`;
 
     if (reportsSubTab === 'streamers') {
-      csvContent = 'Posicion,Alias,Nombre Real,Usuario,Vistas Totales,Horas Transmitidas,Pico Viewers,Media Viewers,Directos Aprobados,Tarifa/Hora ($),Comision (%)\n';
+      csvContent = 'Posicion,Plataforma Filtro,Alias,Nombre Real,Usuario,Plataformas,Vistas Totales,Horas Transmitidas,Pico Viewers,Media Viewers,Directos Aprobados,Tarifa/Hora ($),Comision (%)\n';
       (reportsData.top_streamers || []).forEach(s => {
-        csvContent += `"${s.rank}","${s.alias || ''}","${s.full_name}","@${s.username || ''}","${s.total_views}","${s.total_hours}","${s.peak_viewers}","${s.avg_viewers}","${s.approved_streams_count}","${s.hourly_rate_internal || 0}","${s.commission_percentage || 0}"\n`;
+        csvContent += `"${s.rank}","${reportPlatformFilter === 'all' ? 'Todas' : reportPlatformFilter}","${s.alias || ''}","${s.full_name}","@${s.username || ''}","${(s.platforms || []).join(' | ')}","${s.total_views}","${s.total_hours}","${s.peak_viewers}","${s.avg_viewers}","${s.approved_streams_count}","${s.hourly_rate_internal || 0}","${s.commission_percentage || 0}"\n`;
       });
     } else if (reportsSubTab === 'servers') {
       csvContent = 'Servidor,Juego,Estado,PM Asignado,Dueño Vinculado,Creadores Asignados,Campañas Activas,Vistas Totales,Horas Transmitidas\n';
@@ -881,6 +946,11 @@ export default function SuperAdminDashboard() {
       csvContent = 'Ecosistema / Juego,Servidores,Campañas,Vistas Totales,Horas Totales,% Audiencia\n';
       (reportsData.ecosystems || []).forEach(e => {
         csvContent += `"${e.game}","${e.servers_count}","${e.campaigns_count}","${e.total_views}","${e.total_hours}","${e.views_share_percentage}%"\n`;
+      });
+      csvContent += '\nRank,Plataforma,Vistas Totales,% Audiencia,Entregas Totales,Directos,Videos/Posts,Horas Totales,Pico Viewers,Media Viewers,Creadores Activos,Top Streamer\n';
+      (reportsData.platforms || []).forEach(p => {
+        const leaderName = p.top_streamer ? `${p.top_streamer.alias || p.top_streamer.full_name} (@${p.top_streamer.username})` : 'Sin transmisiones';
+        csvContent += `"${p.rank || ''}","${p.platform}","${p.total_views}","${p.views_share_percentage || 0}%","${p.total_deliveries_count ?? p.streams_count ?? 0}","${p.live_streams_count ?? p.streams_count ?? 0}","${p.videos_posts_count ?? 0}","${p.total_hours}","${p.peak_viewers}","${p.avg_viewers}","${p.creators_count || 0}","${leaderName}"\n`;
       });
     }
 
@@ -1287,6 +1357,119 @@ export default function SuperAdminDashboard() {
               </div>
             </div>
 
+            {/* Liquidación Consolidada por Campaña & Streamer (Al concluir streams y revisar entregas) */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-white font-heading flex items-center gap-2">
+                    <DollarSign className="w-4 h-4 text-emerald-400" />
+                    <span>Pagos Consolidados por Campaña & Streamer</span>
+                  </h4>
+                  <p className="text-xs text-slate-400">
+                    Las entregas se revisan normalmente; al concluir los streams o finalizar la campaña se habilita el pendiente de pago consolidado del streamer.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 shrink-0">
+                  {campaignPayouts.filter(r => r.ready_for_payout).length} Pendientes Listos para Pago
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-300">
+                  <thead className="bg-slate-950/80 text-slate-400 uppercase tracking-wider text-[10px] border-b border-slate-800">
+                    <tr>
+                      <th className="p-3.5">Streamer</th>
+                      <th className="p-3.5">Campaña / Servidor</th>
+                      <th className="p-3.5 text-center">Entregas</th>
+                      <th className="p-3.5 text-center">En Revisión</th>
+                      <th className="p-3.5 text-right">Horas Pagables</th>
+                      <th className="p-3.5 text-right">Pendiente Pago</th>
+                      <th className="p-3.5 text-right">Pagado</th>
+                      <th className="p-3.5 text-center">Estado Liquidación</th>
+                      <th className="p-3.5 text-right">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {campaignPayouts.length === 0 ? (
+                      <tr>
+                        <td colSpan="9" className="p-6 text-center text-slate-500">
+                          Aún no hay participaciones de streamers en campañas para liquidar.
+                        </td>
+                      </tr>
+                    ) : (
+                      campaignPayouts.map(row => (
+                        <tr key={`${row.campaign_id}-${row.creator_id}`} className="hover:bg-slate-800/30">
+                          <td className="p-3.5 font-bold text-white">{row.creator_alias}</td>
+                          <td className="p-3.5">
+                            <div className="font-semibold text-slate-200">{row.campaign_name}</div>
+                            <div className="text-[10px] text-amber-400">{row.server_name} · {row.campaign_status === 'completed' ? 'Finalizada' : 'Activa'}</div>
+                          </td>
+                          <td className="p-3.5 text-center font-mono">
+                            <span className="font-bold text-white">{row.valid_delivered_count}</span>
+                            {row.target_evidences > 0 && <span className="text-slate-500"> / {row.target_evidences}</span>}
+                          </td>
+                          <td className="p-3.5 text-center font-mono">
+                            {row.review_count > 0 ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                {row.review_count} por revisar
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">0</span>
+                            )}
+                          </td>
+                          <td className="p-3.5 text-right font-mono text-amber-300">{row.approved_payable_hours}h</td>
+                          <td className="p-3.5 text-right font-mono font-extrabold text-emerald-400">
+                            ${(row.pending_payout_amount || 0).toFixed(2)}
+                          </td>
+                          <td className="p-3.5 text-right font-mono text-purple-300">
+                            ${(row.paid_payout_amount || 0).toFixed(2)}
+                          </td>
+                          <td className="p-3.5 text-center">
+                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
+                              row.settlement_status === 'pending_payout'
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : row.settlement_status === 'paid'
+                                  ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                                  : row.settlement_status === 'in_review'
+                                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}>
+                              {row.settlement_status === 'pending_payout'
+                                ? 'Pendiente de Pago'
+                                : row.settlement_status === 'paid'
+                                  ? 'Pagado'
+                                  : row.settlement_status === 'in_review'
+                                    ? 'Entregas en Revisión'
+                                    : row.settlement_status === 'in_progress'
+                                      ? 'Streams en Curso'
+                                      : 'Sin Entregas'}
+                            </span>
+                          </td>
+                          <td className="p-3.5 text-right">
+                            {row.ready_for_payout && canManagePayments ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCampaignPayModal(row)}
+                                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-slate-950 font-extrabold text-[11px] shadow-md cursor-pointer whitespace-nowrap"
+                              >
+                                Pagar Campaña
+                              </button>
+                            ) : row.settlement_status === 'paid' ? (
+                              <span className="text-[10px] text-purple-300 font-mono">{row.latest_payment_reference || 'Liquidado'}</span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 italic">
+                                {!canManagePayments ? 'Solo lectura' : row.has_unreviewed ? 'Revisar entregas' : !row.streams_completed ? 'Esperando cierre' : '-'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             {/* Filter and Search Bar */}
             <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl space-y-3">
               <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
@@ -1538,7 +1721,7 @@ export default function SuperAdminDashboard() {
                             </button>
                           )}
 
-                          {isApproved && (
+                          {isApproved && canManagePayments && (
                             <button
                               onClick={() => handleOpenPayModal(ev)}
                               className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg shadow-emerald-500/20 transition-all flex items-center gap-1.5"
@@ -1546,6 +1729,12 @@ export default function SuperAdminDashboard() {
                               <DollarSign className="w-4 h-4" />
                               <span>Revisar y Pagar Entrega</span>
                             </button>
+                          )}
+
+                          {isApproved && !canManagePayments && (
+                            <span className="px-3 py-1.5 bg-slate-800/80 border border-slate-700 text-slate-400 text-[11px] font-semibold rounded-xl">
+                              Pendiente de pago (Solo lectura)
+                            </span>
                           )}
 
                           {isPaid && (
@@ -1557,22 +1746,26 @@ export default function SuperAdminDashboard() {
                                 <Receipt className="w-3.5 h-3.5" />
                                 <span>Ver Comprobante</span>
                               </button>
-                              <button
-                                onClick={() => handleOpenEditPayModal(ev)}
-                                className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
-                                title="Editar Pago de Entrega"
-                              >
-                                <Edit className="w-3.5 h-3.5" />
-                                <span>Editar Pago</span>
-                              </button>
-                              <button
-                                onClick={() => handleRevertEvidencePayment(ev)}
-                                className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
-                                title="Anular Pago (Revertir entrega a Aprobada)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Anular Pago</span>
-                              </button>
+                              {canManagePayments && (
+                                <>
+                                  <button
+                                    onClick={() => handleOpenEditPayModal(ev)}
+                                    className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                                    title="Editar Pago de Entrega"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                    <span>Editar Pago</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleRevertEvidencePayment(ev)}
+                                    className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                                    title="Anular Pago (Revertir entrega a Aprobada)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Anular Pago</span>
+                                  </button>
+                                </>
+                              )}
                             </>
                           )}
                           <button
@@ -1608,15 +1801,26 @@ export default function SuperAdminDashboard() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h3 className="text-lg font-bold text-white font-heading">Directorio Integral de Usuarios</h3>
-              <p className="text-xs text-slate-400">Control estricto de roles y accesos cerrados.</p>
+              <p className="text-xs text-slate-400">
+                {canManageUsers
+                  ? 'Control estricto de roles y accesos cerrados.'
+                  : 'Modo solo visualización: puedes consultar las cuentas y roles registrados sin modificar usuarios.'}
+              </p>
             </div>
-            <button
-              onClick={() => setUserModalOpen(true)}
-              className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs uppercase tracking-wider rounded-xl shadow-md flex items-center gap-2"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Crear Nuevo Usuario</span>
-            </button>
+            {canManageUsers ? (
+              <button
+                onClick={() => setUserModalOpen(true)}
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs uppercase tracking-wider rounded-xl shadow-md flex items-center gap-2"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Crear Nuevo Usuario</span>
+              </button>
+            ) : (
+              <span className="px-3.5 py-2 bg-slate-800/80 border border-slate-700 text-amber-300 text-xs font-bold rounded-xl flex items-center gap-1.5">
+                <Eye className="w-4 h-4" />
+                <span>Solo Visualización</span>
+              </span>
+            )}
           </div>
 
           {/* Users Table */}
@@ -1670,6 +1874,11 @@ export default function SuperAdminDashboard() {
                           <span className="text-[10px] text-amber-400/70 font-semibold italic flex items-center justify-end gap-1">
                             <Lock className="w-3 h-3" />
                             <span>Protegido</span>
+                          </span>
+                        ) : !canManageUsers ? (
+                          <span className="text-[10px] text-slate-500 italic inline-flex items-center justify-end gap-1">
+                            <Eye className="w-3 h-3" />
+                            <span>Solo lectura</span>
                           </span>
                         ) : (
                           <div className="flex items-center justify-end gap-2">
@@ -1952,7 +2161,7 @@ export default function SuperAdminDashboard() {
         <GroupedCampaignsView
           servers={servers}
           campaigns={campaigns}
-          userRole="super_admin"
+          userRole={userRole}
           canCreate={true}
           canEdit={true}
           canDelete={true}
@@ -2308,15 +2517,125 @@ export default function SuperAdminDashboard() {
               creators={safeCreatorsList}
               pms={pmsList}
               token={token}
-              userRole="super_admin"
+              userRole={userRole}
+              canManagePayments={canManagePayments}
             />
           )}
 
           {/* Subtab 1: Top Streamers by Views */}
           {reportsSubTab === 'streamers' && reportsData && (
             <div className="space-y-6">
+              {/* All Platforms Filter & Top Streamer by Platform Overview */}
+              <div className="p-5 bg-slate-900 border border-slate-800 rounded-2xl space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white font-heading flex items-center gap-2">
+                      <Tv className="w-4 h-4 text-amber-400" />
+                      <span>Top Streamers por Todas las Plataformas</span>
+                    </h4>
+                    <p className="text-xs text-slate-400">
+                      Visualiza el líder #1 en cada plataforma o filtra el ranking completo por un canal específico.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setReportPlatformFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        reportPlatformFilter === 'all'
+                          ? 'bg-amber-500 text-slate-950 shadow-md'
+                          : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      Todas
+                    </button>
+                    {(reportsData.platforms || []).map((plat) => (
+                      <button
+                        key={plat.platform}
+                        type="button"
+                        onClick={() => setReportPlatformFilter(plat.platform)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                          reportPlatformFilter.toLowerCase() === String(plat.platform).toLowerCase()
+                            ? 'bg-emerald-500 text-slate-950 shadow-md'
+                            : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <span>{plat.platform}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                          reportPlatformFilter.toLowerCase() === String(plat.platform).toLowerCase()
+                            ? 'bg-slate-950/20 text-slate-950'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}>
+                          {plat.streams_count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Leaders Grid across ALL Platforms */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(reportsData.top_streamers_by_platform || reportsData.platforms || []).map((plat) => {
+                    const isSelected = reportPlatformFilter.toLowerCase() === String(plat.platform).toLowerCase();
+                    const leader = plat.top_streamer;
+                    return (
+                      <button
+                        key={plat.platform}
+                        type="button"
+                        onClick={() => setReportPlatformFilter(isSelected ? 'all' : plat.platform)}
+                        className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-500/10 border-emerald-500/60 shadow-lg'
+                            : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-800 text-amber-400 font-mono text-[10px] font-bold">
+                              #{plat.rank}
+                            </span>
+                            <span className="text-sm font-extrabold text-white">{plat.platform}</span>
+                          </div>
+                          <span className="text-[11px] font-mono text-emerald-400 font-bold">
+                            {plat.views_share_percentage || 0}% vistas
+                          </span>
+                        </div>
+
+                        {leader ? (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-amber-300 truncate pr-2">
+                                🥇 {leader.alias || leader.full_name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">@{leader.username}</span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                              <span>
+                                <strong className="text-emerald-400 font-mono">{leader.total_views.toLocaleString()}</strong> vistas líder
+                              </span>
+                              <span>
+                                <strong className="text-orange-400 font-mono">{leader.total_hours}h</strong> • {leader.deliveries_count} entregas
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 italic py-1">
+                            Sin transmisiones aprobadas en {plat.platform}
+                          </div>
+                        )}
+
+                        <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400">
+                          <span>Total plataforma: <strong className="text-slate-200">{plat.total_views.toLocaleString()}</strong> vistas</span>
+                          <span>{plat.creators_count || 0} streamers</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Podium Visual: Top 3 Streamers */}
-              {Array.isArray(reportsData.top_streamers) && reportsData.top_streamers.length >= 3 && (
+              {Array.isArray(reportsData.top_streamers) && reportsData.top_streamers.length >= 1 && (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {/* Rank 2 (Silver) */}
                   {reportsData.top_streamers[1] && (
@@ -2413,7 +2732,9 @@ export default function SuperAdminDashboard() {
               <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
                 <div className="p-4 border-b border-slate-800 flex items-center justify-between">
                   <div>
-                    <h4 className="text-sm font-bold text-white font-heading">Ranking Completo de Creadores de Contenido</h4>
+                    <h4 className="text-sm font-bold text-white font-heading">
+                      Ranking Completo de Creadores {reportPlatformFilter !== 'all' ? `• ${reportPlatformFilter}` : '• Todas las Plataformas'}
+                    </h4>
                     <p className="text-xs text-slate-400">Ordenado por visualizaciones netas acumuladas y horas verificadas.</p>
                   </div>
                   <span className="text-xs text-slate-400 font-mono">
@@ -2427,6 +2748,7 @@ export default function SuperAdminDashboard() {
                       <tr>
                         <th className="p-4 text-center w-12">#</th>
                         <th className="p-4">Streamer / Creador</th>
+                        <th className="p-4">Plataformas</th>
                         <th className="p-4 text-right">Vistas Acumuladas</th>
                         <th className="p-4 text-center w-36">Cuota de Audiencia</th>
                         <th className="p-4 text-right">Horas Stream</th>
@@ -2450,6 +2772,27 @@ export default function SuperAdminDashboard() {
                               <span className="text-[10px] text-amber-400 font-mono">@{s.username}</span>
                             </div>
                             <span className="text-[11px] text-slate-400 block">{s.full_name}</span>
+                          </td>
+                          <td className="p-4">
+                            <div className="flex flex-wrap gap-1 max-w-[170px]">
+                              {(s.platforms && s.platforms.length > 0) ? s.platforms.map((p, idx) => {
+                                const hasDeliveries = (s.evidence_platforms || []).some(ep => String(ep).toLowerCase() === String(p).toLowerCase());
+                                return (
+                                  <span
+                                    key={idx}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                      hasDeliveries
+                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                        : 'bg-slate-800 text-slate-400'
+                                    }`}
+                                  >
+                                    {p}
+                                  </span>
+                                );
+                              }) : (
+                                <span className="text-[10px] text-slate-500">-</span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-4 text-right font-bold text-emerald-400 font-mono text-sm">
                             {s.total_views.toLocaleString()}
@@ -2505,6 +2848,13 @@ export default function SuperAdminDashboard() {
                           </td>
                         </tr>
                       ))}
+                      {(reportsData.top_streamers || []).length === 0 && (
+                        <tr>
+                          <td colSpan="12" className="p-8 text-center text-slate-400 text-xs">
+                            No hay streamers registrados con actividad para la plataforma seleccionada ({reportPlatformFilter}).
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2554,25 +2904,62 @@ export default function SuperAdminDashboard() {
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <h4 className="text-base font-bold text-white font-heading flex items-center gap-2">
                       <Tv className="w-5 h-5 text-emerald-400" />
-                      <span>Plataformas de Streaming</span>
+                      <span>Todas las Plataformas de Streaming</span>
                     </h4>
-                    <span className="text-xs text-slate-400">Canales de difusión</span>
+                    <span className="text-xs text-slate-400">{reportsData.platforms?.length || 0} plataformas activas y monitoreadas</span>
                   </div>
 
                   <div className="space-y-3">
                     {(reportsData.platforms || []).map((plat, idx) => (
-                      <div key={idx} className="p-4 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between">
-                        <div>
-                          <span className="text-sm font-bold text-white block">{plat.platform}</span>
-                          <span className="text-[11px] text-slate-400">{plat.streams_count} directos verificados • {plat.total_hours}h</span>
+                      <div key={plat.platform || idx} className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-400 font-mono text-[11px] font-bold">
+                              {plat.rank === 1 ? '🥇 #1' : plat.rank === 2 ? '🥈 #2' : plat.rank === 3 ? '🥉 #3' : `#${plat.rank || idx + 1}`}
+                            </span>
+                            <div>
+                              <span className="text-sm font-bold text-white block">{plat.platform}</span>
+                              <span className="text-[11px] text-slate-400">
+                                {plat.live_streams_count ?? plat.streams_count} directos • {plat.videos_posts_count || 0} videos/posts • {plat.total_hours}h • {plat.creators_count || 0} streamers
+                              </span>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-base font-extrabold text-emerald-400 font-mono block">
+                              {plat.total_views.toLocaleString()} <span className="text-[10px] text-slate-400">({plat.views_share_percentage || 0}%)</span>
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              Pico: <strong className="text-amber-400">{plat.peak_viewers}</strong> • Media: {plat.avg_viewers}
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-right">
-                          <span className="text-base font-extrabold text-emerald-400 font-mono block">
-                            {plat.total_views.toLocaleString()}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            Pico: <strong className="text-amber-400">{plat.peak_viewers}</strong> • Media: {plat.avg_viewers}
-                          </span>
+
+                        <div className="w-full bg-slate-900 rounded-full h-2 overflow-hidden">
+                          <div
+                            className="bg-emerald-400 h-2 rounded-full transition-all"
+                            style={{ width: `${Math.min(parseFloat(plat.views_share_percentage) || 0, 100)}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-800/70">
+                          {plat.top_streamer ? (
+                            <span className="text-slate-300">
+                              Top #{plat.platform}: <strong className="text-amber-300">{plat.top_streamer.alias || plat.top_streamer.full_name}</strong>{' '}
+                              <span className="text-slate-400 font-mono">({plat.top_streamer.total_views.toLocaleString()} vistas • {plat.top_streamer.total_hours}h)</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 italic">Sin entregas aprobadas aún en {plat.platform}</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportPlatformFilter(plat.platform);
+                              setReportsSubTab('streamers');
+                            }}
+                            className="text-emerald-400 hover:text-emerald-300 font-bold cursor-pointer shrink-0 ml-2"
+                          >
+                            Ver Top →
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -2948,13 +3335,14 @@ export default function SuperAdminDashboard() {
         <ExpenseCutoffReport
           token={token}
           servers={servers}
-          userRole="super_admin"
+          userRole={userRole}
+          canManagePayments={canManagePayments}
         />
       )}
 
       {/* Pagos a PMs Tab (Gestión de Honorarios, Servidores y Campañas de PMs) */}
       {activeTab === 'pm_payouts' && (
-        <PmPayoutsManagement token={token} />
+        <PmPayoutsManagement token={token} canManagePayments={canManagePayments} />
       )}
 
       {/* PMs & Streamers (Talent Management) Tab */}
@@ -3227,7 +3615,7 @@ export default function SuperAdminDashboard() {
                     </div>
 
                     {/* Bottom Action Buttons */}
-                    <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-800/80">
+                    <div className={`grid ${canManageUsers ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-3 border-t border-slate-800/80`}>
                       <button
                         onClick={() => handleOpenDetailTalent(talent)}
                         className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
@@ -3236,13 +3624,15 @@ export default function SuperAdminDashboard() {
                         <span>Ver Ficha</span>
                       </button>
 
-                      <button
-                        onClick={() => handleOpenEditTalent(talent)}
-                        className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                        <span>Modificar</span>
-                      </button>
+                      {canManageUsers && (
+                        <button
+                          onClick={() => handleOpenEditTalent(talent)}
+                          className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Modificar</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -3748,13 +4138,12 @@ export default function SuperAdminDashboard() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-slate-300 font-bold mb-1">Juegos (separados por coma)</label>
-                        <input
-                          type="text"
+                        <label className="block text-slate-300 font-bold mb-1">Juegos Principales</label>
+                        <GameSelector
                           value={editingTalent.games}
-                          onChange={e => setEditingTalent({ ...editingTalent, games: e.target.value })}
-                          placeholder="Metin2, WoW, Lineage 2"
-                          className="w-full p-2 bg-slate-900 border border-slate-800 rounded-lg text-white focus:border-emerald-500"
+                          onChange={(nextGames) => setEditingTalent({ ...editingTalent, games: nextGames })}
+                          multiple={true}
+                          returnType="string"
                         />
                       </div>
 
@@ -4019,11 +4408,11 @@ export default function SuperAdminDashboard() {
                   </div>
                   <div>
                     <label className="block text-slate-300 font-bold mb-1">Juego *</label>
-                    <input
-                      type="text"
+                    <GameSelector
                       value={newServer.game}
-                      onChange={e => setNewServer({ ...newServer, game: e.target.value })}
-                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                      onChange={(nextGame) => setNewServer({ ...newServer, game: nextGame })}
+                      multiple={false}
+                      required={true}
                     />
                   </div>
                 </div>
@@ -4176,12 +4565,11 @@ export default function SuperAdminDashboard() {
                   </div>
                   <div>
                     <label className="block text-slate-300 font-bold mb-1">Juego *</label>
-                    <input
-                      type="text"
-                      required
+                    <GameSelector
                       value={editingServer.game}
-                      onChange={e => setEditingServer({ ...editingServer, game: e.target.value })}
-                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white"
+                      onChange={(nextGame) => setEditingServer({ ...editingServer, game: nextGame })}
+                      multiple={false}
+                      required={true}
                     />
                   </div>
                 </div>
@@ -4742,6 +5130,93 @@ export default function SuperAdminDashboard() {
                   className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-lg transition-colors cursor-pointer"
                 >
                   Guardar Cambios
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Pagar Pendiente Consolidado de Campaña al Streamer */}
+      {campaignPayModalOpen && selectedCampaignPayout && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl relative">
+            <button
+              type="button"
+              onClick={() => { setCampaignPayModalOpen(false); setSelectedCampaignPayout(null); }}
+              className="absolute top-5 right-5 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div>
+              <h4 className="text-lg font-extrabold text-white font-heading">Liquidar Pago de Campaña al Streamer</h4>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {selectedCampaignPayout.creator_alias} · {selectedCampaignPayout.campaign_name} ({selectedCampaignPayout.server_name})
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-2xl grid grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="text-[10px] text-slate-500 uppercase font-bold">Entregas Revisadas</div>
+                <div className="text-sm font-extrabold text-white mt-0.5">{selectedCampaignPayout.approved_count}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500 uppercase font-bold">Horas Pagables</div>
+                <div className="text-sm font-extrabold text-amber-400 mt-0.5">{selectedCampaignPayout.approved_payable_hours}h</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500 uppercase font-bold">Pendiente Calculado</div>
+                <div className="text-sm font-extrabold text-emerald-400 mt-0.5">${(selectedCampaignPayout.pending_payout_amount || 0).toFixed(2)}</div>
+              </div>
+            </div>
+
+            <form onSubmit={handleProcessCampaignPayout} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-300 font-bold mb-1">Monto Total a Pagar ($ USD) *</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={campaignPayForm.payout_amount}
+                  onChange={e => setCampaignPayForm({ ...campaignPayForm, payout_amount: e.target.value })}
+                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono focus:border-emerald-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-bold mb-1">Referencia / Comprobante TXID *</label>
+                <input
+                  type="text"
+                  required
+                  value={campaignPayForm.payment_reference}
+                  onChange={e => setCampaignPayForm({ ...campaignPayForm, payment_reference: e.target.value })}
+                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono focus:border-emerald-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-bold mb-1">Notas de Liquidación</label>
+                <textarea
+                  rows={2}
+                  value={campaignPayForm.payment_notes}
+                  onChange={e => setCampaignPayForm({ ...campaignPayForm, payment_notes: e.target.value })}
+                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-emerald-500 outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => { setCampaignPayModalOpen(false); setSelectedCampaignPayout(null); }}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={campaignPaySubmitting}
+                  className="px-5 py-2 bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-slate-950 font-extrabold rounded-xl shadow-lg cursor-pointer"
+                >
+                  {campaignPaySubmitting ? 'Liquidando...' : 'Confirmar Liquidación de Campaña'}
                 </button>
               </div>
             </form>

@@ -54,12 +54,24 @@ export default function DashboardLayout({ children, activeTab, onTabChange }) {
         ];
       case 'director_pms':
         return [
-          { id: 'overview', label: 'Supervisión de PMs', icon: LayoutDashboard },
+          { id: 'overview', label: 'Resumen Global', icon: LayoutDashboard },
+
           { header: 'Gestión' },
-          { id: 'servers', label: 'Servidores Asignados', icon: Server },
-          { id: 'campaigns', label: 'Cumplimiento', icon: Target },
-          { header: 'Pagos' },
-          { id: 'pm_payouts', label: 'Pagos a PMs', icon: Wallet },
+          { id: 'campaigns', label: 'Campañas Globales', icon: Target },
+          { id: 'servers', label: 'Servidores & PMs', icon: Server },
+          { id: 'talent', label: 'PMs & Streamers', icon: UserCheck },
+          { id: 'users', label: 'Gestión de Usuarios', icon: Users, badge: 'Lectura' },
+
+          { header: 'Pagos (Solo Vista)' },
+          { id: 'evidences', label: 'Entregas & Pagos', icon: DollarSign },
+          { id: 'pm_payouts', label: 'Pagos a PMs', icon: Wallet, badge: 'Lectura' },
+          { id: 'cutoffs', label: 'Cortes & Gastos', icon: Receipt, badge: 'Lectura' },
+
+          { header: 'Informes' },
+          { id: 'reports', label: 'Informes & Analytics', icon: BarChart3 },
+
+          { header: 'Auditoría' },
+          { id: 'audit', label: 'Logs de Auditoría', icon: Shield },
         ];
       case 'director_creators':
         return [

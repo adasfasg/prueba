@@ -1,5 +1,5 @@
 const { db } = require('../db');
-const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection, formatSavedProjectionRow } = require('../services/payableHours.service');
+const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection, formatSavedProjectionRow, getCampaignPmDeliveryStatus } = require('../services/payableHours.service');
 const { logAudit } = require('../middleware/rbac');
 
 /**
@@ -14,9 +14,9 @@ const { logAudit } = require('../middleware/rbac');
 function getServerFinancialReport(req, res) {
   const { role, id: userId } = req.user;
 
-  if (role !== 'super_admin' && role !== 'director_ops') {
+  if (!['super_admin', 'director_ops', 'director_pms'].includes(role)) {
     return res.status(403).json({
-      error: 'Acceso denegado: Únicamente el Administrador puede consultar o gestionar los informes financieros y de ingresos de servidores.'
+      error: 'Acceso denegado: Únicamente el Administrador o Directores autorizados pueden consultar los informes financieros y de ingresos de servidores.'
     });
   }
 
@@ -98,7 +98,7 @@ function getServerFinancialReport(req, res) {
 
     // 2. PM Expenses from server_financial_transactions
     const pmExpenses = db.prepare(`
-      SELECT id, category, concept, amount, transaction_date, payment_reference, payment_method, recipient_or_payer_name, notes, created_at, campaign_id
+      SELECT id, type, category, concept, amount, transaction_date, payment_reference, payment_method, recipient_or_payer_name, notes, created_at, campaign_id
       FROM server_financial_transactions
       WHERE server_id = ? AND type = 'expense_pm'
         AND (campaign_id IS NULL OR campaign_id NOT IN (SELECT id FROM campaigns WHERE deleted_at IS NOT NULL))
@@ -111,7 +111,7 @@ function getServerFinancialReport(req, res) {
     // 3. Streamer Expenses from activity_evidences (paid) + any manual streamer expense records
     const paidEvidences = db.prepare(`
       SELECT 
-        ae.id, ae.payout_amount, ae.payment_reference, ae.paid_at, ae.duration_minutes, ae.total_views, ae.platform,
+        ae.id, ae.payout_amount, ae.payment_reference, ae.paid_at, ae.activity_date, ae.duration_minutes, ae.total_views, ae.platform,
         u.id as creator_id, u.full_name as creator_name, u.username as creator_username,
         cp.alias as creator_alias,
         c.id as campaign_id, c.name as campaign_name
@@ -124,7 +124,7 @@ function getServerFinancialReport(req, res) {
     `).all(srv.id);
 
     const manualStreamerExpenses = db.prepare(`
-      SELECT id, category, concept, amount, transaction_date, payment_reference, payment_method, recipient_or_payer_name, notes, created_at, campaign_id
+      SELECT id, type, category, concept, amount, transaction_date, payment_reference, payment_method, recipient_or_payer_name, notes, created_at, campaign_id
       FROM server_financial_transactions
       WHERE server_id = ? AND type = 'expense_streamer'
         AND (campaign_id IS NULL OR campaign_id NOT IN (SELECT id FROM campaigns WHERE deleted_at IS NOT NULL))
@@ -379,7 +379,11 @@ function getServerFinancialReport(req, res) {
         incomes,
         pm_expenses: pmExpenses,
         paid_streamers: paidEvidences,
+        paid_evidences: paidEvidences,
         manual_streamer_expenses: manualStreamerExpenses,
+        expenses: [...pmExpenses, ...manualStreamerExpenses].sort((a, b) =>
+          String(b.transaction_date || '').localeCompare(String(a.transaction_date || '')) || (b.id - a.id)
+        ),
         contracts,
         campaigns_pnl: campaignsPnl
       }
@@ -777,9 +781,9 @@ function resolveCutoffDates(cutoff, customStart, customEnd) {
 function getExpenseCutoffReport(req, res) {
   const { role, id: userId } = req.user;
 
-  if (role !== 'super_admin' && role !== 'director_ops') {
+  if (!['super_admin', 'director_ops', 'director_pms'].includes(role)) {
     return res.status(403).json({
-      error: 'Acceso denegado: Únicamente el Administrador puede consultar el informe de gastos y cortes.'
+      error: 'Acceso denegado: Únicamente el Administrador o Directores autorizados pueden consultar el informe de gastos y cortes.'
     });
   }
 
@@ -1463,7 +1467,13 @@ function getPmsPayoutsSummary(req, res) {
         creators_count: creatorsCountRow?.cnt || 0,
         active_campaigns: campCounts?.active || 0,
         completed_campaigns: campCounts?.completed || 0,
-        total_campaigns: campCounts?.total || 0
+        total_campaigns: campCounts?.total || 0,
+        has_completed_deliveries: db.prepare(`
+          SELECT DISTINCT c.id
+          FROM campaigns c
+          LEFT JOIN campaign_pms cp ON c.id = cp.campaign_id
+          WHERE c.server_id = ? AND c.deleted_at IS NULL AND (c.pm_user_id = ? OR cp.pm_id = ?)
+        `).all(srv.id, pm.pm_id, pm.pm_id).some(c => getCampaignPmDeliveryStatus(db, c.id)?.deliveries_completed)
       };
     });
 
@@ -1493,24 +1503,15 @@ function getPmsPayoutsSummary(req, res) {
     const campaigns = rawCampaigns.map(camp => {
       allManagedCampaignIds.add(camp.id);
 
-      // Creadores y entregas
-      const creatorsCount = db.prepare('SELECT COUNT(DISTINCT creator_id) as cnt FROM campaign_creators WHERE campaign_id = ?').get(camp.id)?.cnt || 0;
+      const deliveryStatus = getCampaignPmDeliveryStatus(db, camp.id);
+      const creatorsCount = deliveryStatus?.creators_count || 0;
+      const targetEvs = deliveryStatus?.total_target_evidences || 0;
+      const approvedEvs = deliveryStatus?.approved_evidences || 0;
+      const reviewEvs = deliveryStatus?.review_evidences || 0;
+      const progressPercent = deliveryStatus?.progress_percentage || 0;
+      const deliveriesCompleted = Boolean(deliveryStatus?.deliveries_completed);
 
-      const evsStats = db.prepare(`
-        SELECT 
-          COUNT(*) as total_evidences,
-          SUM(CASE WHEN status IN ('approved', 'paid') THEN 1 ELSE 0 END) as approved_evidences,
-          COALESCE(SUM(CASE WHEN status IN ('approved', 'paid') THEN duration_minutes ELSE 0 END), 0) as actual_minutes,
-          COALESCE(SUM(CASE WHEN status = 'paid' THEN payout_amount ELSE 0 END), 0) as paid_streamers
-        FROM activity_evidences
-        WHERE campaign_id = ?
-      `).get(camp.id);
-
-      const targetEvs = camp.target_evidences || 0;
-      const approvedEvs = evsStats?.approved_evidences || 0;
-      const progressPercent = targetEvs > 0 ? Math.min(100, Math.round((approvedEvs / targetEvs) * 100)) : (camp.status === 'completed' ? 100 : 0);
-
-      const actualHours = parseFloat(((evsStats?.actual_minutes || 0) / 60).toFixed(1));
+      const actualHours = parseFloat(((deliveryStatus?.actual_minutes || 0) / 60).toFixed(1));
 
       // Número de PMs asignados para dividir honorario equitativamente si aplica
       const assignedPmCountRow = db.prepare('SELECT COUNT(DISTINCT pm_id) as cnt FROM campaign_pms WHERE campaign_id = ?').get(camp.id);
@@ -1553,8 +1554,14 @@ function getPmsPayoutsSummary(req, res) {
         total_campaign_pm_fee: rawPmFee,
         creators_count: creatorsCount,
         target_evidences: targetEvs,
+        target_evidences_per_creator: deliveryStatus?.target_evidences_per_creator || 0,
         approved_evidences: approvedEvs,
+        review_evidences: reviewEvs,
         evidences_progress_percentage: progressPercent,
+        deliveries_completed: deliveriesCompleted,
+        can_pay_pm: deliveriesCompleted && pendingPmFee > 0,
+        payout_blocked: !deliveriesCompleted && pendingPmFee > 0,
+        payout_block_reason: deliveryStatus?.block_reason || null,
         target_hours: parseFloat(camp.target_hours) || 0,
         actual_hours: actualHours,
         paid_to_pm: paidToPm,
@@ -1617,6 +1624,13 @@ function getPmsPayoutsSummary(req, res) {
     const totalFeesEarned = parseFloat(campaigns.reduce((acc, c) => acc + c.pm_fee, 0).toFixed(2));
     const totalPaid = parseFloat(payments.reduce((acc, p) => acc + p.amount, 0).toFixed(2));
     const totalPending = parseFloat(campaigns.reduce((acc, c) => acc + c.pending_fee, 0).toFixed(2));
+    const payablePendingBalance = parseFloat(
+      campaigns.filter(c => c.deliveries_completed).reduce((acc, c) => acc + c.pending_fee, 0).toFixed(2)
+    );
+    const blockedPendingBalance = parseFloat(
+      campaigns.filter(c => !c.deliveries_completed).reduce((acc, c) => acc + c.pending_fee, 0).toFixed(2)
+    );
+    const unlockedCampaignsCount = campaigns.filter(c => c.deliveries_completed).length;
 
     grandTotalAccrued += totalFeesEarned;
     grandTotalPaid += totalPaid;
@@ -1647,6 +1661,10 @@ function getPmsPayoutsSummary(req, res) {
         total_fees_earned: totalFeesEarned,
         total_paid: totalPaid,
         pending_balance: totalPending,
+        payable_pending_balance: payablePendingBalance,
+        blocked_pending_balance: blockedPendingBalance,
+        unlocked_campaigns_count: unlockedCampaignsCount,
+        can_receive_payout: unlockedCampaignsCount > 0,
         status_label: statusLabel
       },
       servers,
@@ -1722,6 +1740,27 @@ function processPmPayout(req, res) {
     campaign = db.prepare("SELECT id, name FROM campaigns WHERE id = ? AND server_id = ? AND deleted_at IS NULL").get(campaign_id, server_id);
     if (!campaign) {
       return res.status(400).json({ error: 'La campaña especificada no pertenece a este servidor o fue eliminada.' });
+    }
+    const deliveryStatus = getCampaignPmDeliveryStatus(db, campaign.id);
+    if (!deliveryStatus || !deliveryStatus.deliveries_completed) {
+      return res.status(400).json({
+        error: `Pago al PM bloqueado: La campaña "${campaign.name}" aún no tiene sus entregas completas y aprobadas. ${deliveryStatus?.block_reason || ''}`.trim()
+      });
+    }
+  } else {
+    // Pago a nivel servidor/general: exigir al menos una campaña del PM en ese servidor con entregas completas y aprobadas
+    const pmServerCampaigns = db.prepare(`
+      SELECT DISTINCT c.id, c.name
+      FROM campaigns c
+      LEFT JOIN campaign_pms cp ON c.id = cp.campaign_id
+      WHERE c.server_id = ? AND c.deleted_at IS NULL AND (c.pm_user_id = ? OR cp.pm_id = ?)
+    `).all(server_id, pm_id, pm_id);
+
+    const anyUnlocked = pmServerCampaigns.some(c => getCampaignPmDeliveryStatus(db, c.id)?.deliveries_completed);
+    if (!anyUnlocked) {
+      return res.status(400).json({
+        error: 'Pago al PM bloqueado: El servidor aún no tiene entregas completas y aprobadas para este PM. Solo se habilita el pago cuando realicen las entregas.'
+      });
     }
   }
 
@@ -1801,8 +1840,8 @@ function processPmPayout(req, res) {
 
 function saveCampaignProjection(req, res) {
   const { role, id: userId } = req.user;
-  if (role !== 'super_admin' && role !== 'director_ops') {
-    return res.status(403).json({ error: 'Acceso denegado: Solo administradores pueden guardar proyecciones.' });
+  if (!['super_admin', 'director_ops', 'director_pms'].includes(role)) {
+    return res.status(403).json({ error: 'Acceso denegado: Solo administradores o directores pueden guardar proyecciones.' });
   }
 
   const campaignId = parseInt(req.params.campaignId, 10);
@@ -1928,7 +1967,7 @@ function saveCampaignProjection(req, res) {
 
 function deleteCampaignProjection(req, res) {
   const { role, id: userId } = req.user;
-  if (role !== 'super_admin' && role !== 'director_ops') {
+  if (!['super_admin', 'director_ops', 'director_pms'].includes(role)) {
     return res.status(403).json({ error: 'Acceso denegado.' });
   }
   const campaignId = parseInt(req.params.campaignId, 10);

@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import DashboardLayout from '../../components/DashboardLayout';
 import GroupedCampaignsView from '../../components/GroupedCampaignsView';
 import CreatorReferralsPanel from '../../components/CreatorReferralsPanel';
+import GameSelector from '../../components/GameSelector';
+import StreamDaysSelector from '../../components/StreamDaysSelector';
+import TimeSlotSelector from '../../components/TimeSlotSelector';
 import { isImageUrl } from '../../utils/fileHelpers';
 import { useAuth } from '../../context/AuthContext';
 import { 
@@ -31,6 +34,7 @@ export default function CreatorDashboard() {
   const [metrics, setMetrics] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
   const [evidences, setEvidences] = useState([]);
+  const [campaignPayouts, setCampaignPayouts] = useState([]);
   const [referralReports, setReferralReports] = useState([]);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -70,7 +74,7 @@ export default function CreatorDashboard() {
     discord: '',
     banner_url: '',
     avatar_url: '',
-    stream_days: 'Mon, Tue, Wed, Thu, Fri',
+    stream_days: 'Lunes, Martes, Miércoles, Jueves, Viernes',
     stream_start_time: '18:00',
     stream_end_time: '23:00',
     games: 'Metin2, League of Legends',
@@ -87,10 +91,11 @@ export default function CreatorDashboard() {
     setLoading(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [mRes, cRes, eRes, pRes, rRes] = await Promise.all([
+      const [mRes, cRes, eRes, cpRes, pRes, rRes] = await Promise.all([
         fetch('/api/metrics/dashboard', { headers }),
         fetch('/api/campaigns', { headers }),
         fetch('/api/evidences', { headers }),
+        fetch('/api/evidences/campaign-payouts', { headers }),
         fetch('/api/auth/me', { headers }),
         fetch('/api/referrals', { headers })
       ]);
@@ -104,6 +109,7 @@ export default function CreatorDashboard() {
         }
       }
       if (eRes.ok) setEvidences(await eRes.json());
+      if (cpRes && cpRes.ok) setCampaignPayouts(await cpRes.json());
       if (rRes && rRes.ok) setReferralReports(await rRes.json());
       if (pRes.ok) {
         const uData = await pRes.json();
@@ -124,7 +130,7 @@ export default function CreatorDashboard() {
             discord: soc.discord || '',
             banner_url: cp.banner_url || '',
             avatar_url: cp.avatar_url || '',
-            stream_days: cp.stream_days || 'Mon, Tue, Wed, Thu, Fri',
+            stream_days: cp.stream_days || 'Lunes, Martes, Miércoles, Jueves, Viernes',
             stream_start_time: cp.stream_start_time || '18:00',
             stream_end_time: cp.stream_end_time || '23:00',
             games: parseGamesInput(cp.games),
@@ -700,9 +706,104 @@ export default function CreatorDashboard() {
       {activeTab === 'evidences' && (
         <div className="space-y-6">
           <div>
-            <h3 className="text-lg font-bold text-white font-heading">Historial de Mis Entregas</h3>
-            <p className="text-xs text-slate-400">Consulta el estado de aprobación de tus directos y videos.</p>
+            <h3 className="text-lg font-bold text-white font-heading">Historial de Mis Entregas y Pendientes de Pago</h3>
+            <p className="text-xs text-slate-400">
+              Tus entregas se revisan individualmente; al terminar los streams de la campaña se genera tu pendiente de pago consolidado.
+            </p>
           </div>
+
+          {/* Resumen de Pendientes de Pago por Campaña */}
+          {campaignPayouts.length > 0 && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-white font-heading flex items-center gap-2">
+                  <DollarSign className="w-4 h-4 text-emerald-400" />
+                  <span>Estado de Pagos por Campaña</span>
+                </h4>
+                <span className="text-xs font-bold text-emerald-400 font-mono">
+                  Total Pendiente Generado: ${campaignPayouts.filter(p => p.ready_for_payout).reduce((s, p) => s + (p.pending_payout_amount || 0), 0).toFixed(2)} USD
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {campaignPayouts.map(cp => (
+                  <div
+                    key={cp.campaign_id}
+                    className={`p-4 rounded-xl border space-y-2 text-xs ${
+                      cp.settlement_status === 'pending_payout'
+                        ? 'bg-emerald-500/10 border-emerald-500/30'
+                        : cp.settlement_status === 'paid'
+                          ? 'bg-purple-500/10 border-purple-500/30'
+                          : 'bg-slate-950/70 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-white">{cp.campaign_name}</div>
+                        <div className="text-[11px] text-amber-400">{cp.server_name}</div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                        cp.settlement_status === 'pending_payout'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : cp.settlement_status === 'paid'
+                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                            : cp.settlement_status === 'in_review'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}>
+                        {cp.settlement_status === 'pending_payout'
+                          ? 'Pendiente de Pago'
+                          : cp.settlement_status === 'paid'
+                            ? 'Pagado 💰'
+                            : cp.settlement_status === 'in_review'
+                              ? 'En Revisión'
+                              : cp.settlement_status === 'in_progress'
+                                ? 'Streams en Curso'
+                                : 'Sin Entregas'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 block">Entregas</span>
+                        <span className="font-bold text-white font-mono">
+                          {cp.valid_delivered_count}{cp.target_evidences > 0 ? `/${cp.target_evidences}` : ''}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">En Revisión</span>
+                        <span className="font-bold text-amber-300 font-mono">{cp.review_count}</span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-slate-500 block">
+                          {cp.settlement_status === 'paid' ? 'Liquidado' : 'Pendiente'}
+                        </span>
+                        <span className={`font-extrabold font-mono ${cp.settlement_status === 'paid' ? 'text-purple-300' : cp.ready_for_payout ? 'text-emerald-400' : 'text-slate-400'}`}>
+                          ${(cp.settlement_status === 'paid' ? cp.paid_payout_amount : cp.pending_payout_amount || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {cp.settlement_status === 'in_progress' && (
+                      <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-800/70">
+                        Tu pendiente de pago se generará al finalizar los streams de esta campaña y revisar las entregas.
+                      </div>
+                    )}
+                    {cp.settlement_status === 'in_review' && (
+                      <div className="text-[10px] text-amber-300/90 pt-1 border-t border-slate-800/70">
+                        Tienes entregas pendientes de revisión por tu PM antes de generar el pendiente de pago.
+                      </div>
+                    )}
+                    {cp.settlement_status === 'pending_payout' && (
+                      <div className="text-[10px] text-emerald-300 pt-1 border-t border-emerald-500/20">
+                        ¡Entregas revisadas y streams finalizados! Pago pendiente de liquidación por Administración.
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-4">
             {evidences.map(ev => (
@@ -723,7 +824,7 @@ export default function CreatorDashboard() {
                       ? 'bg-red-500/10 text-red-400 border border-red-500/20'
                       : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
                   }`}>
-                    {ev.status === 'paid' ? '💰 Pagada' : ev.status === 'approved' ? 'Aprobada (Pendiente Pago)' : ev.status === 'rejected' ? 'Rechazada' : 'En Revisión'}
+                    {ev.status === 'paid' ? '💰 Pagada' : ev.status === 'approved' ? 'Aprobada (Revisada)' : ev.status === 'rejected' ? 'Rechazada' : 'En Revisión'}
                   </span>
                 </div>
 
@@ -1024,32 +1125,25 @@ export default function CreatorDashboard() {
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                   <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-2">3. Horarios de Stream</h4>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Días de Stream habituales</label>
-                    <input
-                      type="text"
+                    <label className="block text-slate-300 font-bold mb-1.5">Días de Stream habituales</label>
+                    <StreamDaysSelector
                       value={editProfile.stream_days}
-                      onChange={e => setEditProfile({ ...editProfile, stream_days: e.target.value })}
-                      placeholder="Ej. Mon, Tue, Wed, Thu, Fri"
-                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                      onChange={(nextDays) => setEditProfile({ ...editProfile, stream_days: nextDays })}
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block text-slate-300 font-bold mb-1">Hora Inicio</label>
-                      <input
-                        type="time"
+                      <TimeSlotSelector
                         value={editProfile.stream_start_time}
-                        onChange={e => setEditProfile({ ...editProfile, stream_start_time: e.target.value })}
-                        className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                        onChange={(nextTime) => setEditProfile({ ...editProfile, stream_start_time: nextTime })}
                       />
                     </div>
                     <div>
                       <label className="block text-slate-300 font-bold mb-1">Hora Fin</label>
-                      <input
-                        type="time"
+                      <TimeSlotSelector
                         value={editProfile.stream_end_time}
-                        onChange={e => setEditProfile({ ...editProfile, stream_end_time: e.target.value })}
-                        className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                        onChange={(nextTime) => setEditProfile({ ...editProfile, stream_end_time: nextTime })}
                       />
                     </div>
                   </div>
@@ -1077,21 +1171,13 @@ export default function CreatorDashboard() {
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                   <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-2">5. Juegos y Categorías</h4>
                   <div>
-                    <label className="block text-slate-300 font-bold mb-1">Juegos Principales</label>
-                    <input
-                      type="text"
+                    <label className="block text-slate-300 font-bold mb-1.5">Juegos Principales</label>
+                    <GameSelector
                       value={editProfile.games}
-                      onChange={e => setEditProfile({ ...editProfile, games: e.target.value })}
-                      placeholder="Ej. Metin2, League of Legends, Valorant"
-                      className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white focus:border-amber-500"
+                      onChange={(nextGames) => setEditProfile({ ...editProfile, games: nextGames })}
+                      multiple={true}
+                      returnType="string"
                     />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {editProfile.games.split(',').map((g, i) => (
-                      <span key={i} className="px-2.5 py-1 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-lg font-semibold text-[11px]">
-                        🎮 {g.trim()}
-                      </span>
-                    ))}
                   </div>
                 </div>
 

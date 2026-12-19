@@ -11,7 +11,8 @@ import {
 export default function ExpenseCutoffReport({
   token,
   servers = [],
-  userRole = 'super_admin'
+  userRole = 'super_admin',
+  canManagePayments = true
 }) {
   const [reportData, setReportData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1136,24 +1137,28 @@ export default function ExpenseCutoffReport({
                           </td>
 
                           <td className="py-3 px-4 text-center font-sans">
-                            <div className="flex items-center justify-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditLog(log)}
-                                className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
-                                title="Editar pago o movimiento"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteLog(log)}
-                                className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
-                                title={log.type === 'streamer_evidence' ? "Anular pago de entrega (revertir a aprobado)" : "Anular y eliminar transacción"}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {canManagePayments ? (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditLog(log)}
+                                  className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition-colors cursor-pointer"
+                                  title="Editar pago o movimiento"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteLog(log)}
+                                  className="p-1 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded transition-colors cursor-pointer"
+                                  title={log.type === 'streamer_evidence' ? "Anular pago de entrega (revertir a aprobado)" : "Anular y eliminar transacción"}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 italic">Solo lectura</span>
+                            )}
                           </td>
                         </tr>
                       );

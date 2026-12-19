@@ -2,6 +2,125 @@ const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
 const { calculatePayableDuration } = require('../services/payableHours.service');
 
+function computeCreatorCampaignSettlement(campaignId, creatorId) {
+  const campaign = db.prepare(`
+    SELECT c.id, c.name, c.status, c.target_evidences, c.target_hours, c.server_id,
+           s.name as server_name, s.game as server_game
+    FROM campaigns c
+    JOIN servers s ON c.server_id = s.id
+    WHERE c.id = ? AND c.deleted_at IS NULL AND s.deleted_at IS NULL
+  `).get(campaignId);
+
+  if (!campaign) return null;
+
+  const profile = db.prepare(`
+    SELECT u.id as creator_id, u.full_name as creator_name, u.username as creator_username,
+           cp.alias as creator_alias, cp.avatar_url as creator_avatar,
+           cp.hourly_rate_internal, cp.fixed_rate_internal
+    FROM users u
+    LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+    WHERE u.id = ? AND u.deleted_at IS NULL
+  `).get(creatorId);
+
+  if (!profile) return null;
+
+  const rows = db.prepare(`
+    SELECT id, status, duration_minutes, payout_amount, payment_reference, paid_at
+    FROM activity_evidences
+    WHERE campaign_id = ? AND creator_id = ?
+    ORDER BY id ASC
+  `).all(campaignId, creatorId);
+
+  const hourlyRate = parseFloat(profile.hourly_rate_internal) || 0;
+  const fixedRate = parseFloat(profile.fixed_rate_internal) || 0;
+  const targetEvidences = parseInt(campaign.target_evidences, 10) || 0;
+  const targetHours = parseFloat(campaign.target_hours) || 0;
+
+  let reviewCount = 0;
+  let rejectedCount = 0;
+  const approvedEvidences = [];
+  const paidEvidences = [];
+  let approvedPayableMinutes = 0;
+  let paidPayableMinutes = 0;
+  let pendingPayoutAmount = 0;
+  let paidPayoutAmount = 0;
+
+  for (const ev of rows) {
+    if (ev.status === 'review') {
+      reviewCount++;
+    } else if (ev.status === 'rejected') {
+      rejectedCount++;
+    } else if (ev.status === 'approved') {
+      const dur = calculatePayableDuration(ev.duration_minutes, targetHours);
+      const suggested = parseFloat((((dur.payable_minutes / 60) * hourlyRate) + fixedRate).toFixed(2));
+      approvedPayableMinutes += dur.payable_minutes;
+      pendingPayoutAmount += suggested;
+      approvedEvidences.push({ ...ev, payable_minutes: dur.payable_minutes, suggested_payout: suggested });
+    } else if (ev.status === 'paid') {
+      const dur = calculatePayableDuration(ev.duration_minutes, targetHours);
+      paidPayableMinutes += dur.payable_minutes;
+      paidPayoutAmount += parseFloat(ev.payout_amount) || 0;
+      paidEvidences.push(ev);
+    }
+  }
+
+  pendingPayoutAmount = parseFloat(pendingPayoutAmount.toFixed(2));
+  paidPayoutAmount = parseFloat(paidPayoutAmount.toFixed(2));
+
+  const validDeliveredCount = approvedEvidences.length + paidEvidences.length;
+  const isCampaignCompleted = campaign.status === 'completed';
+  const streamsCompleted = isCampaignCompleted || (targetEvidences > 0 && validDeliveredCount >= targetEvidences);
+  const hasUnreviewed = reviewCount > 0;
+  const readyForPayout = approvedEvidences.length > 0 && !hasUnreviewed && streamsCompleted;
+
+  let settlementStatus = 'no_deliveries';
+  if (readyForPayout) {
+    settlementStatus = 'pending_payout';
+  } else if (paidEvidences.length > 0 && approvedEvidences.length === 0 && !hasUnreviewed && streamsCompleted) {
+    settlementStatus = 'paid';
+  } else if (hasUnreviewed) {
+    settlementStatus = 'in_review';
+  } else if (approvedEvidences.length > 0 || paidEvidences.length > 0) {
+    settlementStatus = 'in_progress';
+  }
+
+  return {
+    campaign_id: campaign.id,
+    campaign_name: campaign.name,
+    campaign_status: campaign.status,
+    server_id: campaign.server_id,
+    server_name: campaign.server_name,
+    server_game: campaign.server_game,
+    creator_id: profile.creator_id,
+    creator_name: profile.creator_name,
+    creator_username: profile.creator_username,
+    creator_alias: profile.creator_alias || profile.creator_name,
+    creator_avatar: profile.creator_avatar,
+    hourly_rate_internal: hourlyRate,
+    fixed_rate_internal: fixedRate,
+    target_evidences: targetEvidences,
+    target_hours_per_delivery: targetHours,
+    total_submitted_count: rows.length,
+    review_count: reviewCount,
+    approved_count: approvedEvidences.length,
+    paid_count: paidEvidences.length,
+    rejected_count: rejectedCount,
+    valid_delivered_count: validDeliveredCount,
+    approved_payable_hours: parseFloat((approvedPayableMinutes / 60).toFixed(1)),
+    paid_payable_hours: parseFloat((paidPayableMinutes / 60).toFixed(1)),
+    pending_payout_amount: pendingPayoutAmount,
+    paid_payout_amount: paidPayoutAmount,
+    streams_completed: streamsCompleted,
+    has_unreviewed: hasUnreviewed,
+    ready_for_payout: readyForPayout,
+    settlement_status: settlementStatus,
+    latest_payment_reference: paidEvidences.length > 0 ? paidEvidences[paidEvidences.length - 1].payment_reference : null,
+    latest_paid_at: paidEvidences.length > 0 ? paidEvidences[paidEvidences.length - 1].paid_at : null,
+    approved_evidence_ids: approvedEvidences.map(e => e.id),
+    approved_evidences_detail: approvedEvidences
+  };
+}
+
 function getEvidences(req, res) {
   const { role, id: userId } = req.user;
   const { campaign_id, status } = req.query;
@@ -362,6 +481,23 @@ function reviewEvidence(req, res) {
     );
   }
 
+  // When an evidence is approved and completes all reviewed deliveries for this streamer/campaign, generate Pending Payout notice
+  if (status === 'approved') {
+    const settlement = computeCreatorCampaignSettlement(evidence.campaign_id, evidence.creator_id);
+    if (settlement && settlement.ready_for_payout && settlement.pending_payout_amount > 0) {
+      db.prepare(`
+        INSERT INTO notifications (user_id, title, message, type, link_url)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        evidence.creator_id,
+        'Pendiente de Pago Generado',
+        `Se revisaron tus entregas en "${settlement.campaign_name}". Se generó un pendiente de pago por ${settlement.pending_payout_amount.toFixed(2)} USD.`,
+        'success',
+        '/dashboard/creator?tab=evidences'
+      );
+    }
+  }
+
   logAudit(userId, `EVIDENCE_${status.toUpperCase()}`, 'activity_evidences', evidenceId, { status, reason: rejection_reason }, req);
 
   return res.json({ message: `Evidencia actualizada a estado "${status}".` });
@@ -629,7 +765,7 @@ function deleteEvidence(req, res) {
     if (!isAssigned) {
       return res.status(403).json({ error: 'No tienes permisos para eliminar entregas de una campaña que no gestionas.' });
     }
-  } else if (role !== 'super_admin' && role !== 'director_ops') {
+  } else if (role !== 'super_admin' && role !== 'director_ops' && role !== 'director_pms') {
     return res.status(403).json({ error: 'Acceso denegado para eliminar entregas.' });
   }
 
@@ -650,6 +786,198 @@ function deleteEvidence(req, res) {
   return res.json({ message: 'Entrega eliminada correctamente.' });
 }
 
+function getCampaignPayoutSummaries(req, res) {
+  const { role, id: userId } = req.user;
+  const { campaign_id, settlement_status } = req.query;
+
+  if (role === 'server_owner') {
+    return res.status(403).json({ error: 'Acceso denegado a información de liquidaciones.' });
+  }
+
+  let pairQuery = `
+    SELECT DISTINCT pair.campaign_id, pair.creator_id
+    FROM (
+      SELECT cc.campaign_id, cc.creator_id FROM campaign_creators cc
+      UNION
+      SELECT ae.campaign_id, ae.creator_id FROM activity_evidences ae
+    ) pair
+    JOIN campaigns c ON pair.campaign_id = c.id
+    JOIN servers s ON c.server_id = s.id
+    JOIN users u ON pair.creator_id = u.id
+    WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL AND u.deleted_at IS NULL
+  `;
+  const params = [];
+
+  if (role === 'creator') {
+    pairQuery += ' AND pair.creator_id = ?';
+    params.push(userId);
+  } else if (role === 'pm') {
+    pairQuery += ` AND (
+      c.pm_user_id = ?
+      OR EXISTS (SELECT 1 FROM campaign_pms cpm WHERE cpm.campaign_id = c.id AND cpm.pm_id = ?)
+      OR (
+        NOT EXISTS (SELECT 1 FROM campaign_pms cpm2 WHERE cpm2.campaign_id = c.id)
+        AND c.pm_user_id IS NULL
+        AND (s.pm_user_id = ? OR EXISTS (SELECT 1 FROM server_pms sp WHERE sp.server_id = s.id AND sp.pm_id = ? AND sp.status = 'active'))
+      )
+    )`;
+    params.push(userId, userId, userId, userId);
+  }
+
+  if (campaign_id) {
+    pairQuery += ' AND pair.campaign_id = ?';
+    params.push(parseInt(campaign_id, 10));
+  }
+
+  pairQuery += ' ORDER BY pair.campaign_id DESC, pair.creator_id ASC';
+
+  const pairs = db.prepare(pairQuery).all(...params);
+  let summaries = pairs
+    .map(p => computeCreatorCampaignSettlement(p.campaign_id, p.creator_id))
+    .filter(Boolean)
+    .filter(s => s.total_submitted_count > 0 || s.campaign_status === 'active' || s.campaign_status === 'completed');
+
+  if (settlement_status && settlement_status !== 'all') {
+    summaries = summaries.filter(s => s.settlement_status === settlement_status);
+  }
+
+  if (role === 'creator' || role === 'pm') {
+    summaries = summaries.map(s => {
+      const clean = { ...s };
+      delete clean.hourly_rate_internal;
+      delete clean.fixed_rate_internal;
+      delete clean.approved_evidences_detail;
+      return clean;
+    });
+  } else {
+    summaries = summaries.map(s => {
+      const clean = { ...s };
+      delete clean.approved_evidences_detail;
+      return clean;
+    });
+  }
+
+  return res.json(summaries);
+}
+
+function payCampaignStreamer(req, res) {
+  const { id: userId, role } = req.user;
+  if (role !== 'super_admin' && role !== 'director_ops') {
+    return res.status(403).json({
+      error: 'Acceso denegado: Únicamente el Administrador puede gestionar y liquidar pagos de campaña.'
+    });
+  }
+
+  const { campaign_id, creator_id, payout_amount, payment_reference, payment_notes, force_early = false } = req.body;
+  const parsedCampaignId = parseInt(campaign_id, 10);
+  const parsedCreatorId = parseInt(creator_id, 10);
+
+  if (!parsedCampaignId || !parsedCreatorId) {
+    return res.status(400).json({ error: 'campaign_id y creator_id son obligatorios.' });
+  }
+
+  const settlement = computeCreatorCampaignSettlement(parsedCampaignId, parsedCreatorId);
+  if (!settlement) {
+    return res.status(404).json({ error: 'Campaña o streamer no encontrado.' });
+  }
+
+  if (settlement.has_unreviewed) {
+    return res.status(400).json({
+      error: 'Aún existen entregas en revisión para este streamer en la campaña. Revisa todas las entregas antes de liquidar el pago.'
+    });
+  }
+
+  if (!settlement.streams_completed && !force_early) {
+    return res.status(400).json({
+      error: 'Los streams de este streamer aún no concluyen en la campaña. Completa los streams objetivo o finaliza la campaña para gestionar el pago.'
+    });
+  }
+
+  if (settlement.approved_evidences_detail.length === 0) {
+    return res.status(400).json({ error: 'No hay entregas aprobadas pendientes de pago en esta campaña.' });
+  }
+
+  const totalToPay = payout_amount !== undefined && payout_amount !== ''
+    ? parseFloat(payout_amount)
+    : settlement.pending_payout_amount;
+
+  if (isNaN(totalToPay) || totalToPay < 0) {
+    return res.status(400).json({ error: 'El monto total a pagar debe ser un número positivo válido.' });
+  }
+
+  const cleanReference = payment_reference && String(payment_reference).trim()
+    ? String(payment_reference).trim()
+    : `CAMP-${parsedCampaignId}-CR-${parsedCreatorId}-${Date.now().toString().slice(-4)}`;
+  const cleanNotes = payment_notes && String(payment_notes).trim()
+    ? String(payment_notes).trim()
+    : `Liquidación consolidada de campaña "${settlement.campaign_name}" (${settlement.approved_count} entregas, ${settlement.approved_payable_hours}h pagables)`;
+
+  const approvedList = settlement.approved_evidences_detail;
+  const totalSuggested = approvedList.reduce((acc, ev) => acc + (parseFloat(ev.suggested_payout) || 0), 0);
+
+  db.exec('BEGIN');
+  try {
+    let assignedSoFar = 0;
+    const upd = db.prepare(`
+      UPDATE activity_evidences
+      SET status = 'paid',
+          paid_at = CURRENT_TIMESTAMP,
+          paid_by_user_id = ?,
+          payout_amount = ?,
+          payment_reference = ?,
+          payment_notes = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `);
+
+    approvedList.forEach((ev, idx) => {
+      const isLast = idx === approvedList.length - 1;
+      let share = 0;
+      if (isLast) {
+        share = parseFloat((totalToPay - assignedSoFar).toFixed(2));
+      } else if (totalSuggested > 0) {
+        share = parseFloat(((ev.suggested_payout / totalSuggested) * totalToPay).toFixed(2));
+        assignedSoFar = parseFloat((assignedSoFar + share).toFixed(2));
+      } else {
+        share = parseFloat((totalToPay / approvedList.length).toFixed(2));
+        assignedSoFar = parseFloat((assignedSoFar + share).toFixed(2));
+      }
+      upd.run(userId, share, cleanReference, cleanNotes, ev.id);
+    });
+
+    db.prepare(`
+      INSERT INTO notifications (user_id, title, message, type, link_url)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      parsedCreatorId,
+      'Pago de Campaña Liquidado 💰',
+      `Se liquidó tu pendiente de pago de la campaña "${settlement.campaign_name}" por ${totalToPay.toFixed(2)} USD (Ref: ${cleanReference}).`,
+      'success',
+      '/dashboard/creator?tab=evidences'
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  logAudit(userId, 'CAMPAIGN_STREAMER_PAID', 'campaigns', parsedCampaignId, {
+    creator_id: parsedCreatorId,
+    paid_evidences_count: approvedList.length,
+    total_paid: parseFloat(totalToPay.toFixed(2)),
+    payment_reference: cleanReference
+  }, req);
+
+  return res.json({
+    message: `Pago consolidado de ${totalToPay.toFixed(2)} USD liquidado para ${settlement.creator_alias}.`,
+    campaign_id: parsedCampaignId,
+    creator_id: parsedCreatorId,
+    paid_count: approvedList.length,
+    total_paid: parseFloat(totalToPay.toFixed(2)),
+    payment_reference: cleanReference
+  });
+}
+
 module.exports = {
   getEvidences,
   createEvidence,
@@ -657,5 +985,8 @@ module.exports = {
   payEvidence,
   updateEvidencePayment,
   revertEvidencePayment,
-  deleteEvidence
+  deleteEvidence,
+  getCampaignPayoutSummaries,
+  payCampaignStreamer,
+  computeCreatorCampaignSettlement
 };

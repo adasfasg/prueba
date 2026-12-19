@@ -8,21 +8,21 @@ const { requireRole } = require('../middleware/rbac');
 router.get(
   '/servers',
   authenticateToken,
-  requireRole(['super_admin', 'director_ops']),
+  requireRole(['super_admin', 'director_ops', 'director_pms']),
   financialsController.getServerFinancialReport
 );
 
 router.get(
   '/expense-report',
   authenticateToken,
-  requireRole(['super_admin', 'director_ops']),
+  requireRole(['super_admin', 'director_ops', 'director_pms']),
   financialsController.getExpenseCutoffReport
 );
 
 router.get(
   '/cutoff-report',
   authenticateToken,
-  requireRole(['super_admin', 'director_ops']),
+  requireRole(['super_admin', 'director_ops', 'director_pms']),
   financialsController.getExpenseCutoffReport
 );
 
@@ -64,14 +64,14 @@ router.delete(
 router.put(
   '/campaign-projection/:campaignId',
   authenticateToken,
-  requireRole(['super_admin', 'director_ops']),
+  requireRole(['super_admin', 'director_ops', 'director_pms']),
   financialsController.saveCampaignProjection
 );
 
 router.delete(
   '/campaign-projection/:campaignId',
   authenticateToken,
-  requireRole(['super_admin', 'director_ops']),
+  requireRole(['super_admin', 'director_ops', 'director_pms']),
   financialsController.deleteCampaignProjection
 );
 

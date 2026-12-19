@@ -1,3 +1,5 @@
+const ALLOWED_ROLES = ['super_admin', 'director_ops', 'director_pms', 'director_creators', 'pm', 'creator', 'server_owner'];
+const ALLOWED_STATUSES = ['active', 'suspended'];
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
@@ -110,6 +112,15 @@ function createUser(req, res) {
   if (!email || !password || !full_name || !role) {
     return res.status(400).json({ error: 'Email, contraseña, nombre completo y rol son obligatorios.' });
   }
+  if (!ALLOWED_ROLES.includes(role)) {
+    return res.status(400).json({ error: 'Rol de usuario inválido.' });
+  }
+  if (!ALLOWED_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Estado de usuario inválido.' });
+  }
+  if (String(password).length < 6) {
+    return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+  }
 
   const targetUsername = username ? username.trim().toLowerCase() : email.split('@')[0].toLowerCase();
 
@@ -220,11 +231,20 @@ function updateUser(req, res) {
     updateFields.push('email = ?');
     params.push(email.trim().toLowerCase());
   }
+  let shouldBumpTokenVersion = false;
   if (role) {
+    if (!ALLOWED_ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Rol de usuario inválido.' });
+    }
+    if (role !== existing.role) shouldBumpTokenVersion = true;
     updateFields.push('role = ?');
     params.push(role);
   }
   if (status) {
+    if (!ALLOWED_STATUSES.includes(status)) {
+      return res.status(400).json({ error: 'Estado de usuario inválido.' });
+    }
+    if (status !== existing.status) shouldBumpTokenVersion = true;
     updateFields.push('status = ?');
     params.push(status);
   }
@@ -242,8 +262,12 @@ function updateUser(req, res) {
     }
     updateFields.push('password_hash = ?');
     params.push(bcrypt.hashSync(String(password), 10));
+    shouldBumpTokenVersion = true;
   }
 
+  if (shouldBumpTokenVersion) {
+    updateFields.push('token_version = COALESCE(token_version, 1) + 1');
+  }
   if (updateFields.length > 0) {
     updateFields.push('updated_at = CURRENT_TIMESTAMP');
     params.push(targetId);
@@ -383,7 +407,7 @@ function deleteUser(req, res) {
   }
 
   // Soft delete to maintain audit logs and historical references
-  db.prepare("UPDATE users SET deleted_at = CURRENT_TIMESTAMP, status = 'suspended' WHERE id = ?").run(targetId);
+  db.prepare("UPDATE users SET deleted_at = CURRENT_TIMESTAMP, status = 'suspended', token_version = COALESCE(token_version, 1) + 1 WHERE id = ?").run(targetId);
 
   logAudit(req.user.id, 'USER_SOFT_DELETED', 'users', targetId, { email: existing.email }, req);
 

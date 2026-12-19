@@ -29,11 +29,11 @@ export default function Navbar({ onOpenLogin }) {
   return (
     <nav className="fixed top-0 left-0 right-0 z-50 bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80 transition-all">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-20">
+        <div className="flex items-center justify-between h-20 gap-3 xl:gap-6">
           
           {/* Logo Brand */}
-          <Link to="/" className="flex items-center gap-3 group">
-            <div className="relative">
+          <Link to="/" className="flex items-center gap-2.5 xl:gap-3 group shrink-0">
+            <div className="relative shrink-0">
               <img 
                 src="/assets/formato%20isotipo.jpg" 
                 alt="PMForgeX Isotipo" 
@@ -43,41 +43,41 @@ export default function Navbar({ onOpenLogin }) {
                 }}
               />
             </div>
-            <div className="flex flex-col">
-              <span className="text-2xl font-extrabold tracking-wider font-heading bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
+            <div className="flex flex-col whitespace-nowrap">
+              <span className="text-xl xl:text-2xl font-extrabold tracking-wider font-heading bg-gradient-to-r from-amber-400 via-orange-400 to-amber-200 bg-clip-text text-transparent">
                 PMFORGEX
               </span>
-              <span className="text-[10px] tracking-widest text-slate-400 font-semibold uppercase -mt-1">
-                AGENCIA GAMING & SERVIDORES
+              <span className="text-[9px] xl:text-[10px] tracking-widest text-slate-400 font-semibold uppercase -mt-1">
+                {t.nav.brandTagline}
               </span>
             </div>
           </Link>
 
           {/* Desktop Nav Links */}
-          <div className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300">
-            <a href="/#inicio" className="hover:text-amber-400 transition-colors">{t.nav.home}</a>
-            <a href="/#quienes-somos" className="hover:text-amber-400 transition-colors">{t.nav.about}</a>
-            <a href="/#servicios" className="hover:text-amber-400 transition-colors">{t.nav.services}</a>
-            <a href="/#diseno-web" className="hover:text-amber-400 transition-colors flex items-center gap-1.5">
+          <div className="hidden lg:flex items-center gap-3 xl:gap-5 text-xs xl:text-sm font-medium text-slate-300 whitespace-nowrap">
+            <a href="/#inicio" className="hover:text-amber-400 transition-colors shrink-0">{t.nav.home}</a>
+            <a href="/#quienes-somos" className="hover:text-amber-400 transition-colors shrink-0">{t.nav.about}</a>
+            <a href="/#servicios" className="hover:text-amber-400 transition-colors shrink-0">{t.nav.services}</a>
+            <a href="/#diseno-web" className="hover:text-amber-400 transition-colors flex items-center gap-1.5 shrink-0">
               <span>{t.nav.webDesign}</span>
               <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold bg-amber-500/20 text-amber-300 rounded-full border border-amber-500/30">
-                Nuevo
+                {t.nav.newBadge}
               </span>
             </a>
-            <a href="/#como-funciona" className="hover:text-amber-400 transition-colors">{t.nav.howItWorks}</a>
-            <a href="/#hub-promotor" className="hover:text-amber-400 transition-colors">Hub</a>
+            <a href="/#como-funciona" className="hover:text-amber-400 transition-colors shrink-0">{t.nav.howItWorks}</a>
+            <a href="/#hub-promotor" className="hover:text-amber-400 transition-colors shrink-0">Hub</a>
           </div>
 
           {/* Right Action: Language Switch + Contact CTA + Login */}
-          <div className="hidden sm:flex items-center gap-3">
+          <div className="hidden sm:flex items-center gap-2 xl:gap-3 shrink-0">
             
             {/* 1-Click Language Selector (ES / EN) */}
             <button
               onClick={toggleLanguage}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-300 hover:text-amber-400 transition-all cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-300 hover:text-amber-400 transition-all cursor-pointer whitespace-nowrap shrink-0"
               title="Cambiar Idioma / Switch Language"
             >
-              <Globe className="w-3.5 h-3.5 text-amber-400" />
+              <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span className={lang === 'es' ? 'text-amber-400 font-extrabold' : 'text-slate-500'}>ES</span>
               <span className="text-slate-600">/</span>
               <span className={lang === 'en' ? 'text-amber-400 font-extrabold' : 'text-slate-500'}>EN</span>
@@ -86,9 +86,9 @@ export default function Navbar({ onOpenLogin }) {
             {/* Always Visible Contact CTA Button */}
             <button
               onClick={handleScrollToContact}
-              className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-amber-500/20 hover:scale-[1.02] transition-all cursor-pointer"
+              className="flex items-center gap-1.5 xl:gap-2 px-3 xl:px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-[11px] xl:text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-amber-500/20 hover:scale-[1.02] transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-3.5 h-3.5 shrink-0" />
               <span>{t.nav.contactBtn}</span>
             </button>
 
@@ -146,9 +146,9 @@ export default function Navbar({ onOpenLogin }) {
                 {/* Dashboard button */}
                 <Link
                   to={getDashboardRoute(user.role)}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 border border-amber-500/40 text-amber-400 hover:bg-slate-800 font-bold text-xs uppercase tracking-wider rounded-xl transition-all"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 border border-amber-500/40 text-amber-400 hover:bg-slate-800 font-bold text-[11px] xl:text-xs uppercase tracking-wider rounded-xl transition-all whitespace-nowrap shrink-0"
                 >
-                  <LayoutDashboard className="w-4 h-4" />
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
                   <span>{t.nav.dashboard}</span>
                 </Link>
 
@@ -164,9 +164,9 @@ export default function Navbar({ onOpenLogin }) {
             ) : (
               <button
                 onClick={onOpenLogin}
-                className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-500/50 text-slate-200 hover:text-amber-400 font-bold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer"
+                className="flex items-center gap-1.5 xl:gap-2 px-3 xl:px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-500/50 text-slate-200 hover:text-amber-400 font-bold text-[11px] xl:text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                <LogIn className="w-3.5 h-3.5 text-amber-400" />
+                <LogIn className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>{t.nav.login}</span>
               </button>
             )}

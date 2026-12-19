@@ -5,7 +5,7 @@ const { calculatePayableDuration, buildEffectiveCampaignProjection } = require('
 function getDashboardMetrics(req, res) {
   const { role, id: userId } = req.user;
 
-  if (role === 'super_admin') {
+  if (role === 'super_admin' || role === 'director_pms') {
     const totalUsers = db.prepare('SELECT COUNT(*) as c FROM users WHERE deleted_at IS NULL').get().c;
     const totalPms = db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'pm' AND deleted_at IS NULL").get().c;
     const totalCreators = db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'creator' AND deleted_at IS NULL").get().c;
@@ -326,7 +326,11 @@ function getReportsMetrics(req, res) {
     return res.status(403).json({ error: 'Acceso restringido: Se requieren permisos administrativos o directivos.' });
   }
 
-  const { timeRange = 'all', serverId, campaignStatus } = req.query;
+  const { timeRange = 'all', serverId, campaignStatus, platform = 'all' } = req.query;
+  const selectedPlatform = String(platform || 'all').trim() || 'all';
+  const isPlatformFiltered = selectedPlatform.toLowerCase() !== 'all';
+  const streamerPlatformFilterSql = isPlatformFiltered ? ' AND LOWER(ae.platform) = LOWER(?)' : '';
+  const streamerPlatformParams = isPlatformFiltered ? [selectedPlatform] : [];
 
   const campaignWhereClauses = ['c.deleted_at IS NULL', 's.deleted_at IS NULL'];
   const campaignFilterParams = [];
@@ -349,6 +353,22 @@ function getReportsMetrics(req, res) {
     dateFilter = " AND ae.activity_date >= date('now', '-30 days')";
   }
 
+  // Global totals across all platforms so global KPIs and percentages remain consistent even if top_streamers is filtered by platform
+  const globalAuditTotals = db.prepare(`
+    SELECT
+      COALESCE(SUM(ae.total_views), 0) as total_views,
+      COALESCE(SUM(ae.duration_minutes), 0) as total_minutes
+    FROM activity_evidences ae
+    JOIN campaigns c ON ae.campaign_id = c.id
+    JOIN servers s ON c.server_id = s.id
+    WHERE ae.status IN ('approved', 'paid')
+      AND c.deleted_at IS NULL
+      AND s.deleted_at IS NULL
+      ${dateFilter}
+  `).get();
+  const totalViewsAccumulated = Number(globalAuditTotals?.total_views || 0);
+  const totalMinutesAccumulated = Number(globalAuditTotals?.total_minutes || 0);
+
   // 1. Top Streamers by Views and Stream Hours (strictly excluding deleted campaigns/servers)
   const rawTopStreamers = db.prepare(`
     SELECT 
@@ -357,8 +377,9 @@ function getReportsMetrics(req, res) {
       COALESCE(SUM(ae.total_views), 0) as total_views,
       COALESCE(SUM(ae.duration_minutes), 0) as total_minutes,
       COALESCE(MAX(ae.peak_viewers), 0) as peak_viewers,
-      ROUND(COALESCE(AVG(ae.avg_viewers), 0), 0) as avg_viewers,
+      ROUND(COALESCE(AVG(NULLIF(ae.avg_viewers, 0)), 0), 0) as avg_viewers,
       COUNT(ae.id) as approved_streams_count,
+      GROUP_CONCAT(DISTINCT ae.platform) as evidence_platforms,
       (SELECT COUNT(DISTINCT sc.server_id) FROM server_creators sc JOIN servers s ON sc.server_id = s.id WHERE sc.creator_id = u.id AND sc.status = 'active' AND s.deleted_at IS NULL) as servers_count,
       (SELECT COUNT(DISTINCT cc.campaign_id) FROM campaign_creators cc JOIN campaigns c ON cc.campaign_id = c.id JOIN servers s ON c.server_id = s.id WHERE cc.creator_id = u.id AND c.deleted_at IS NULL AND s.deleted_at IS NULL) as campaigns_count
     FROM users u
@@ -369,33 +390,45 @@ function getReportsMetrics(req, res) {
       JOIN campaigns c ON ae.campaign_id = c.id
       JOIN servers s ON c.server_id = s.id
       WHERE ae.status IN ('approved', 'paid') AND c.deleted_at IS NULL AND s.deleted_at IS NULL
-    ) ae ON u.id = ae.creator_id ${dateFilter}
+    ) ae ON u.id = ae.creator_id ${dateFilter} ${streamerPlatformFilterSql}
     WHERE u.deleted_at IS NULL
     GROUP BY u.id
-    ORDER BY total_views DESC, total_minutes DESC
-  `).all();
+    ORDER BY total_views DESC, total_minutes DESC, approved_streams_count DESC
+  `).all(...streamerPlatformParams);
 
-  const topStreamers = rawTopStreamers.map((s, idx) => {
-    let parsedGames = [];
-    let parsedPlatforms = [];
-    try { parsedGames = typeof s.games === 'string' ? JSON.parse(s.games) : s.games; } catch(e){ parsedGames = s.games ? [s.games] : []; }
-    try { parsedPlatforms = typeof s.platforms === 'string' ? JSON.parse(s.platforms) : s.platforms; } catch(e){ parsedPlatforms = s.platforms ? [s.platforms] : []; }
+  const parsedTopStreamers = rawTopStreamers
+    .map((s) => {
+      let parsedGames = [];
+      let parsedPlatforms = [];
+      try { parsedGames = typeof s.games === 'string' ? JSON.parse(s.games) : s.games; } catch (e) { parsedGames = s.games ? [s.games] : []; }
+      try { parsedPlatforms = typeof s.platforms === 'string' ? JSON.parse(s.platforms) : s.platforms; } catch (e) { parsedPlatforms = s.platforms ? [s.platforms] : []; }
+      const profilePlatforms = Array.isArray(parsedPlatforms) ? parsedPlatforms.filter(Boolean) : (parsedPlatforms ? [parsedPlatforms] : []);
+      const deliveryPlatforms = typeof s.evidence_platforms === 'string' && s.evidence_platforms
+        ? s.evidence_platforms.split(',').map(p => p.trim()).filter(Boolean)
+        : [];
+      const mergedPlatforms = Array.from(new Set([...deliveryPlatforms, ...profilePlatforms]));
 
-    return {
+      return {
+        ...s,
+        games: Array.isArray(parsedGames) ? parsedGames.filter(Boolean) : (parsedGames ? [parsedGames] : []),
+        platforms: mergedPlatforms,
+        evidence_platforms: deliveryPlatforms,
+        total_hours: (s.total_minutes / 60).toFixed(1)
+      };
+    })
+    .filter((s) => {
+      if (!isPlatformFiltered) return true;
+      return s.approved_streams_count > 0 || s.platforms.some(p => String(p).toLowerCase() === selectedPlatform.toLowerCase());
+    })
+    .map((s, idx) => ({
       rank: idx + 1,
-      ...s,
-      games: Array.isArray(parsedGames) ? parsedGames : [parsedGames],
-      platforms: Array.isArray(parsedPlatforms) ? parsedPlatforms : [parsedPlatforms],
-      total_hours: (s.total_minutes / 60).toFixed(1)
-    };
-  });
+      ...s
+    }));
 
-  // Global total views from top streamers for percentage calculation
-  const totalViewsAccumulated = topStreamers.reduce((acc, s) => acc + s.total_views, 0);
-  const totalMinutesAccumulated = topStreamers.reduce((acc, s) => acc + s.total_minutes, 0);
-  const topStreamersWithShare = topStreamers.map(s => ({
+  const filteredViewsAccumulated = parsedTopStreamers.reduce((acc, s) => acc + s.total_views, 0);
+  const topStreamersWithShare = parsedTopStreamers.map(s => ({
     ...s,
-    views_share_percentage: totalViewsAccumulated > 0 ? ((s.total_views / totalViewsAccumulated) * 100).toFixed(1) : 0
+    views_share_percentage: filteredViewsAccumulated > 0 ? ((s.total_views / filteredViewsAccumulated) * 100).toFixed(1) : 0
   }));
 
   // 2. Ecosystem & Game Distribution
@@ -419,15 +452,19 @@ function getReportsMetrics(req, res) {
     views_share_percentage: totalViewsAccumulated > 0 ? ((e.total_views / totalViewsAccumulated) * 100).toFixed(1) : 0
   }));
 
-  // 3. Streaming Platform Distribution (Twitch, Kick, YouTube, TikTok, etc.)
-  const platformStats = db.prepare(`
+  // 3. Streaming Platform Distribution across ALL platforms (including zero-activity platforms + Top Streamer per platform)
+  const CANONICAL_PLATFORMS = ['Twitch', 'Kick', 'YouTube', 'TikTok'];
+  const rawPlatformRows = db.prepare(`
     SELECT 
       ae.platform,
       COUNT(ae.id) as streams_count,
+      SUM(CASE WHEN ae.type IN ('stream', 'event') THEN 1 ELSE 0 END) as live_streams_count,
+      SUM(CASE WHEN ae.type IN ('video', 'post') THEN 1 ELSE 0 END) as videos_posts_count,
+      COUNT(DISTINCT ae.creator_id) as creators_count,
       COALESCE(SUM(ae.total_views), 0) as total_views,
       COALESCE(SUM(ae.duration_minutes), 0) as total_minutes,
       COALESCE(MAX(ae.peak_viewers), 0) as peak_viewers,
-      ROUND(COALESCE(AVG(ae.avg_viewers), 0), 0) as avg_viewers
+      ROUND(COALESCE(AVG(NULLIF(ae.avg_viewers, 0)), 0), 0) as avg_viewers
     FROM activity_evidences ae
     JOIN campaigns c ON ae.campaign_id = c.id
     JOIN servers s ON c.server_id = s.id
@@ -436,11 +473,103 @@ function getReportsMetrics(req, res) {
       AND s.deleted_at IS NULL 
       ${dateFilter}
     GROUP BY ae.platform
-    ORDER BY total_views DESC
-  `).all().map(p => ({
-    ...p,
-    total_hours: (p.total_minutes / 60).toFixed(1)
-  }));
+  `).all();
+
+  const rawPlatformLeaders = db.prepare(`
+    SELECT
+      ae.platform,
+      u.id as user_id,
+      u.username,
+      u.full_name,
+      cp.alias,
+      COALESCE(SUM(ae.total_views), 0) as total_views,
+      COALESCE(SUM(ae.duration_minutes), 0) as total_minutes,
+      COALESCE(MAX(ae.peak_viewers), 0) as peak_viewers,
+      ROUND(COALESCE(AVG(NULLIF(ae.avg_viewers, 0)), 0), 0) as avg_viewers,
+      COUNT(ae.id) as deliveries_count
+    FROM activity_evidences ae
+    JOIN campaigns c ON ae.campaign_id = c.id
+    JOIN servers s ON c.server_id = s.id
+    JOIN users u ON ae.creator_id = u.id
+    LEFT JOIN creator_profiles cp ON u.id = cp.user_id
+    WHERE ae.status IN ('approved', 'paid')
+      AND c.deleted_at IS NULL
+      AND s.deleted_at IS NULL
+      AND u.deleted_at IS NULL
+      ${dateFilter}
+    GROUP BY ae.platform, u.id
+    ORDER BY ae.platform ASC, total_views DESC, total_minutes DESC, deliveries_count DESC
+  `).all();
+
+  const platformRowMap = new Map();
+  rawPlatformRows.forEach((row) => {
+    if (row.platform) {
+      platformRowMap.set(String(row.platform).toLowerCase(), row);
+    }
+  });
+
+  const platformLeadersMap = new Map();
+  rawPlatformLeaders.forEach((row) => {
+    if (!row.platform) return;
+    const key = String(row.platform).toLowerCase();
+    if (!platformLeadersMap.has(key)) platformLeadersMap.set(key, []);
+    platformLeadersMap.get(key).push({
+      user_id: row.user_id,
+      username: row.username,
+      full_name: row.full_name,
+      alias: row.alias || row.full_name,
+      total_views: Number(row.total_views || 0),
+      total_minutes: Number(row.total_minutes || 0),
+      total_hours: ((Number(row.total_minutes || 0)) / 60).toFixed(1),
+      peak_viewers: Number(row.peak_viewers || 0),
+      avg_viewers: Number(row.avg_viewers || 0),
+      deliveries_count: Number(row.deliveries_count || 0)
+    });
+  });
+
+  const allPlatformNames = [...CANONICAL_PLATFORMS];
+  rawPlatformRows.forEach((row) => {
+    if (row.platform && !allPlatformNames.some(p => p.toLowerCase() === String(row.platform).toLowerCase())) {
+      allPlatformNames.push(row.platform);
+    }
+  });
+
+  const platformStats = allPlatformNames
+    .map((platName, canonicalIdx) => {
+      const key = platName.toLowerCase();
+      const row = platformRowMap.get(key);
+      const leaders = platformLeadersMap.get(key) || [];
+      const totalViews = Number(row?.total_views || 0);
+      const totalMinutes = Number(row?.total_minutes || 0);
+      const streamsCount = Number(row?.streams_count || 0);
+      return {
+        platform: row?.platform || platName,
+        canonical_order: canonicalIdx,
+        streams_count: streamsCount,
+        live_streams_count: Number(row?.live_streams_count || 0),
+        videos_posts_count: Number(row?.videos_posts_count || 0),
+        total_deliveries_count: streamsCount,
+        creators_count: Number(row?.creators_count || 0),
+        total_views: totalViews,
+        views_share_percentage: totalViewsAccumulated > 0 ? ((totalViews / totalViewsAccumulated) * 100).toFixed(1) : '0.0',
+        total_minutes: totalMinutes,
+        total_hours: (totalMinutes / 60).toFixed(1),
+        peak_viewers: Number(row?.peak_viewers || 0),
+        avg_viewers: Number(row?.avg_viewers || 0),
+        top_streamer: leaders[0] || null,
+        top_streamers: leaders.slice(0, 5)
+      };
+    })
+    .sort((a, b) => {
+      if (b.total_views !== a.total_views) return b.total_views - a.total_views;
+      if (b.total_deliveries_count !== a.total_deliveries_count) return b.total_deliveries_count - a.total_deliveries_count;
+      if (b.total_minutes !== a.total_minutes) return b.total_minutes - a.total_minutes;
+      return a.canonical_order - b.canonical_order;
+    })
+    .map(({ canonical_order, ...plat }, idx) => ({
+      rank: idx + 1,
+      ...plat
+    }));
 
   // 4. Server Performance Ranking
   const serverStats = db.prepare(`
@@ -655,6 +784,7 @@ function getReportsMetrics(req, res) {
 
   return res.json({
     timeRange,
+    selected_platform: selectedPlatform,
     summary: {
       total_views: totalViewsAccumulated,
       total_stream_hours: (totalMinutesAccumulated / 60).toFixed(1),
@@ -682,6 +812,19 @@ function getReportsMetrics(req, res) {
     top_streamers: topStreamersWithShare,
     ecosystems: ecosystemStats,
     platforms: platformStats,
+    top_streamers_by_platform: platformStats.map(p => ({
+      rank: p.rank,
+      platform: p.platform,
+      total_views: p.total_views,
+      views_share_percentage: p.views_share_percentage,
+      total_hours: p.total_hours,
+      streams_count: p.streams_count,
+      live_streams_count: p.live_streams_count,
+      videos_posts_count: p.videos_posts_count,
+      creators_count: p.creators_count,
+      top_streamer: p.top_streamer,
+      top_streamers: p.top_streamers
+    })),
     servers: serverStats,
     pms: pmStats,
     campaigns: campaignStats

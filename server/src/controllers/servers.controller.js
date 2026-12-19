@@ -257,10 +257,10 @@ function updateServer(req, res) {
     return res.status(404).json({ error: 'Servidor no encontrado.' });
   }
 
-  // EXCLUSIVIDAD SUPER ADMIN: Solo el Super Admin puede suspender o cambiar estado
+  // Solo Super Admin y Director de PMs pueden suspender o cambiar estado del servidor
   if (status !== undefined && status !== existing.status) {
-    if (req.user.role !== 'super_admin') {
-      return res.status(403).json({ error: 'Solo el Super Administrador tiene autorización para suspender o cambiar el estado de un servidor.' });
+    if (req.user.role !== 'super_admin' && req.user.role !== 'director_pms') {
+      return res.status(403).json({ error: 'Solo el Super Administrador o Director de PMs tienen autorización para suspender o cambiar el estado de un servidor.' });
     }
   }
 
@@ -402,8 +402,8 @@ function updateServer(req, res) {
 }
 
 function toggleServerStatus(req, res) {
-  if (req.user.role !== 'super_admin') {
-    return res.status(403).json({ error: 'Solo el Super Administrador tiene autorización para suspender o reactivar servidores.' });
+  if (req.user.role !== 'super_admin' && req.user.role !== 'director_pms') {
+    return res.status(403).json({ error: 'Solo el Super Administrador o Director de PMs tienen autorización para suspender o reactivar servidores.' });
   }
 
   const serverId = parseInt(req.params.id, 10);
@@ -457,8 +457,8 @@ function toggleServerStatus(req, res) {
 }
 
 function deleteServer(req, res) {
-  if (req.user.role !== 'super_admin') {
-    return res.status(403).json({ error: 'Solo el Super Administrador tiene autorización para eliminar servidores.' });
+  if (req.user.role !== 'super_admin' && req.user.role !== 'director_pms') {
+    return res.status(403).json({ error: 'Solo el Super Administrador o Director de PMs tienen autorización para eliminar servidores.' });
   }
 
   const serverId = parseInt(req.params.id, 10);
@@ -552,7 +552,7 @@ function removeCreatorFromServer(req, res) {
 }
 
 function assignPmToServer(req, res) {
-  if (req.user.role !== 'super_admin' && req.user.role !== 'director_ops') {
+  if (req.user.role !== 'super_admin' && req.user.role !== 'director_ops' && req.user.role !== 'director_pms') {
     return res.status(403).json({ error: 'Solo el Administrador puede asignar Promoter Managers a un servidor.' });
   }
 
@@ -595,7 +595,7 @@ function assignPmToServer(req, res) {
 }
 
 function removePmFromServer(req, res) {
-  if (req.user.role !== 'super_admin' && req.user.role !== 'director_ops') {
+  if (req.user.role !== 'super_admin' && req.user.role !== 'director_ops' && req.user.role !== 'director_pms') {
     return res.status(403).json({ error: 'Solo el Administrador puede desvincular Promoter Managers de un servidor.' });
   }
 

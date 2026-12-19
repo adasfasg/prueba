@@ -38,7 +38,7 @@ export default function LoginModal({ isOpen, onClose }) {
       if (data.requires_2fa) {
         setTempToken(data.temp_token);
         setMaskedEmail(data.masked_email);
-        setDevOtp(data.dev_otp);
+        setDevOtp(data.dev_otp || '');
         setStep(2);
       }
     } catch (err) {
@@ -78,7 +78,7 @@ export default function LoginModal({ isOpen, onClose }) {
     try {
       const data = await resend2FA(tempToken);
       setResendSuccess(true);
-      if (data.dev_otp) setDevOtp(data.dev_otp);
+      setDevOtp(data.dev_otp || '');
       setTimeout(() => setResendSuccess(false), 3000);
     } catch (err) {
       setError(err.message);

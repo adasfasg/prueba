@@ -198,10 +198,92 @@ function buildEffectiveCampaignProjection(camp, creators, savedRow) {
   return { saved_projection: saved, projection };
 }
 
+
+/**
+ * Evalúa si una campaña ha completado y aprobado todas sus entregas requeridas
+ * para habilitar la liquidación de honorarios al PM asignado.
+ */
+function getCampaignPmDeliveryStatus(db, campaignId) {
+  const camp = db.prepare(`
+    SELECT id, name, status, target_evidences, server_id
+    FROM campaigns
+    WHERE id = ? AND deleted_at IS NULL
+  `).get(campaignId);
+
+  if (!camp) return null;
+
+  const creatorsCount = db.prepare(
+    'SELECT COUNT(DISTINCT creator_id) as cnt FROM campaign_creators WHERE campaign_id = ?'
+  ).get(camp.id)?.cnt || 0;
+
+  const evsStats = db.prepare(`
+    SELECT
+      COUNT(*) as total_evidences,
+      SUM(CASE WHEN status IN ('approved', 'paid') THEN 1 ELSE 0 END) as approved_evidences,
+      SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) as review_evidences,
+      COALESCE(SUM(CASE WHEN status IN ('approved', 'paid') THEN duration_minutes ELSE 0 END), 0) as actual_minutes,
+      COALESCE(SUM(CASE WHEN status = 'paid' THEN payout_amount ELSE 0 END), 0) as paid_streamers
+    FROM activity_evidences
+    WHERE campaign_id = ?
+  `).get(camp.id);
+
+  const perCreatorTarget = Math.max(0, parseInt(camp.target_evidences, 10) || 0);
+  const totalTargetEvidences = perCreatorTarget > 0
+    ? perCreatorTarget * Math.max(1, creatorsCount)
+    : 0;
+  const approvedEvidences = Number(evsStats?.approved_evidences || 0);
+  const reviewEvidences = Number(evsStats?.review_evidences || 0);
+  const totalEvidences = Number(evsStats?.total_evidences || 0);
+
+  const deliveriesCompleted = totalTargetEvidences > 0
+    ? (approvedEvidences >= totalTargetEvidences && reviewEvidences === 0)
+    : (approvedEvidences > 0 && reviewEvidences === 0);
+
+  let progressPercentage = 0;
+  if (totalTargetEvidences > 0) {
+    progressPercentage = Math.min(100, Math.round((approvedEvidences / totalTargetEvidences) * 100));
+  } else if (deliveriesCompleted) {
+    progressPercentage = 100;
+  } else if (approvedEvidences > 0 || reviewEvidences > 0) {
+    progressPercentage = 50;
+  }
+
+  let blockReason = null;
+  if (!deliveriesCompleted) {
+    if (reviewEvidences > 0) {
+      blockReason = `Hay ${reviewEvidences} entrega(s) aún en revisión pendiente de aprobar.`;
+    } else if (approvedEvidences === 0) {
+      blockReason = totalTargetEvidences > 0
+        ? `Faltan las entregas de los streamers (0/${totalTargetEvidences} aprobadas).`
+        : 'Aún no se han realizado ni aprobado entregas en esta campaña.';
+    } else {
+      blockReason = `Faltan entregas por completar y aprobar (${approvedEvidences}/${totalTargetEvidences}).`;
+    }
+  }
+
+  return {
+    campaign_id: camp.id,
+    campaign_name: camp.name,
+    status: camp.status,
+    creators_count: creatorsCount,
+    target_evidences_per_creator: perCreatorTarget,
+    total_target_evidences: totalTargetEvidences,
+    total_evidences: totalEvidences,
+    approved_evidences: approvedEvidences,
+    review_evidences: reviewEvidences,
+    actual_minutes: Number(evsStats?.actual_minutes || 0),
+    paid_streamers: Number(evsStats?.paid_streamers || 0),
+    progress_percentage: progressPercentage,
+    deliveries_completed: deliveriesCompleted,
+    block_reason: blockReason
+  };
+}
+
 module.exports = {
   calculatePayableDuration,
   calculateCampaignTotalPayableHours,
   calculateCampaignBudgetProjection,
   formatSavedProjectionRow,
-  buildEffectiveCampaignProjection
+  buildEffectiveCampaignProjection,
+  getCampaignPmDeliveryStatus
 };

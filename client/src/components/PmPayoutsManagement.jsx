@@ -4,10 +4,10 @@ import {
   AlertTriangle, Filter, Search, Plus, RefreshCw, Download, 
   ExternalLink, Eye, Printer, ChevronDown, ChevronUp, Check, 
   X, ArrowUpRight, ShieldCheck, Wallet, Receipt, CreditCard,
-  Building, Sparkles, TrendingUp, Calendar, Hash, FileText
+  Building, Sparkles, TrendingUp, Calendar, Hash, FileText, Lock
 } from 'lucide-react';
 
-export default function PmPayoutsManagement({ token }) {
+export default function PmPayoutsManagement({ token, canManagePayments = true }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -79,15 +79,23 @@ export default function PmPayoutsManagement({ token }) {
     setSelectedPmForPay(pm);
 
     const targetPmId = pm ? String(pm.pm_id) : '';
-    const targetServerId = server ? String(server.id || server.server_id) : (campaign ? String(campaign.server_id) : '');
-    const targetCampaignId = campaign ? String(campaign.id) : '';
+    const unlockedDefaultCamp = !campaign && pm
+      ? (pm.campaigns || []).find(c => c.deliveries_completed && c.pending_fee > 0) || (pm.campaigns || []).find(c => c.deliveries_completed)
+      : null;
+    const targetServerId = server
+      ? String(server.id || server.server_id)
+      : (campaign ? String(campaign.server_id) : (unlockedDefaultCamp ? String(unlockedDefaultCamp.server_id) : ''));
+    const targetCampaignId = campaign
+      ? String(campaign.id)
+      : (unlockedDefaultCamp ? String(unlockedDefaultCamp.id) : '');
 
     let suggestedAmount = '';
     let suggestedConcept = '';
 
-    if (campaign) {
-      suggestedAmount = campaign.pending_fee > 0 ? String(campaign.pending_fee) : String(campaign.pm_fee || '');
-      suggestedConcept = `Honorario Campaña: ${campaign.name}`;
+    const prefillCamp = campaign || unlockedDefaultCamp;
+    if (prefillCamp) {
+      suggestedAmount = prefillCamp.pending_fee > 0 ? String(prefillCamp.pending_fee) : String(prefillCamp.pm_fee || '');
+      suggestedConcept = `Honorario Campaña: ${prefillCamp.name}`;
     } else if (server && pm) {
       suggestedConcept = `Supervisión de Servidor: ${server.name} - ${pm.full_name}`;
     } else if (pm) {
@@ -338,12 +346,18 @@ export default function PmPayoutsManagement({ token }) {
             >
               <Download className="w-4 h-4 text-emerald-400" /> Exportar CSV
             </button>
-            <button
-              onClick={() => handleOpenPayModal(null, null, null)}
-              className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black rounded-xl text-sm flex items-center gap-2 shadow-lg shadow-amber-500/20 transition-all transform hover:-translate-y-0.5"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" /> Realizar Pago a PM
-            </button>
+            {canManagePayments ? (
+              <button
+                onClick={() => handleOpenPayModal(null, null, null)}
+                className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black rounded-xl text-sm flex items-center gap-2 shadow-lg shadow-amber-500/20 transition-all transform hover:-translate-y-0.5"
+              >
+                <Plus className="w-4 h-4 stroke-[3]" /> Realizar Pago a PM
+              </button>
+            ) : (
+              <span className="px-3.5 py-2 bg-slate-800/80 border border-slate-700 text-amber-300 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                <Eye className="w-4 h-4" /> Solo Visualización de Pagos
+              </span>
+            )}
           </div>
         </div>
 
@@ -506,9 +520,9 @@ export default function PmPayoutsManagement({ token }) {
                           <span className="px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-black flex items-center gap-1">
                             <Clock className="w-3 h-3" /> PENDIENTE: ${pm.metrics.pending_balance.toFixed(2)} USD
                           </span>
-                        ) : pm.metrics.total_fees_earned > 0 ? (
+                        ) : (pm.metrics.total_paid > 0 || pm.metrics.total_fees_earned > 0) ? (
                           <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-black flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" /> AL DÍA
+                            <CheckCircle2 className="w-3 h-3" /> PAGADO
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-400 text-xs font-semibold">
@@ -552,13 +566,30 @@ export default function PmPayoutsManagement({ token }) {
                       </div>
                     </div>
 
-                    {/* Action Pay Button */}
-                    <button
-                      onClick={() => handleOpenPayModal(pm, null, null)}
-                      className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/10 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5 stroke-[3]" /> Liquidar Pago
-                    </button>
+                    {/* Action Pay Button: solo habilitado si hay saldo por pagar CON entregas completadas */}
+                    {pm.metrics.pending_balance > 0 ? (
+                      (pm.metrics.payable_pending_balance ?? pm.metrics.pending_balance) > 0 ? (
+                        canManagePayments && (
+                          <button
+                            onClick={() => handleOpenPayModal(pm, null, null)}
+                            className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/10 transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5 stroke-[3]" /> Liquidar Pago
+                          </button>
+                        )
+                      ) : (
+                        <span
+                          className="px-3.5 py-2 bg-slate-800/90 border border-slate-700 text-slate-300 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-not-allowed"
+                          title="Pago bloqueado: Solo se paga al PM cuando sus campañas completen y aprueben las entregas."
+                        >
+                          <Lock className="w-3.5 h-3.5 text-amber-400" /> Bloqueado (Sin entregas)
+                        </span>
+                      )
+                    ) : (pm.metrics.total_paid > 0 || pm.metrics.total_fees_earned > 0) ? (
+                      <span className="px-3.5 py-2 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-black rounded-xl text-xs flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Pagado
+                      </span>
+                    ) : null}
 
                     {/* Accordion Expand/Collapse Button */}
                     <button
@@ -690,6 +721,11 @@ export default function PmPayoutsManagement({ token }) {
                                             {camp.approved_evidences}/{camp.target_evidences || '∞'} ({camp.evidences_progress_percentage}%)
                                           </span>
                                         </div>
+                                        {camp.review_evidences > 0 && (
+                                          <span className="text-[10px] text-amber-400 block mt-0.5">
+                                            {camp.review_evidences} en revisión
+                                          </span>
+                                        )}
                                       </td>
 
                                       {/* Streamers & Hours */}
@@ -734,19 +770,31 @@ export default function PmPayoutsManagement({ token }) {
                                       {/* Action Button */}
                                       <td className="py-3 px-4 text-right">
                                         {isPendingPay ? (
-                                          <button
-                                            onClick={() => handleOpenPayModal(pm, camp, null)}
-                                            className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 font-bold rounded-lg text-[11px] border border-amber-500/30 transition-colors"
-                                          >
-                                            Liquidar
-                                          </button>
+                                          camp.deliveries_completed ? (
+                                            canManagePayments ? (
+                                              <button
+                                                onClick={() => handleOpenPayModal(pm, camp, null)}
+                                                className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 font-bold rounded-lg text-[11px] border border-amber-500/30 transition-colors cursor-pointer"
+                                              >
+                                                Liquidar
+                                              </button>
+                                            ) : (
+                                              <span className="text-[10px] text-slate-500 italic">Solo lectura</span>
+                                            )
+                                          ) : (
+                                            <span
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800/90 text-slate-400 font-bold rounded-lg text-[11px] border border-slate-700 cursor-not-allowed"
+                                              title={camp.payout_block_reason || 'Pago bloqueado hasta completar entregas aprobadas'}
+                                            >
+                                              <Lock className="w-3 h-3 text-amber-400" /> Bloqueado
+                                            </span>
+                                          )
+                                        ) : (camp.fee_status === 'paid' || camp.paid_to_pm > 0) ? (
+                                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+                                            <CheckCircle2 className="w-3.5 h-3.5" /> Pagado
+                                          </span>
                                         ) : (
-                                          <button
-                                            onClick={() => handleOpenPayModal(pm, camp, null)}
-                                            className="px-2 py-1 text-slate-400 hover:text-slate-200 text-[11px] font-medium"
-                                          >
-                                            + Abono
-                                          </button>
+                                          <span className="text-[10px] text-slate-500">Sin saldo</span>
                                         )}
                                       </td>
                                     </tr>
@@ -822,12 +870,23 @@ export default function PmPayoutsManagement({ token }) {
                                   </div>
                                 </div>
 
-                                <button
-                                  onClick={() => handleOpenPayModal(pm, null, srv)}
-                                  className="w-full mt-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
-                                >
-                                  <DollarSign className="w-3.5 h-3.5 text-amber-400" /> Registrar Gasto/Pago en Servidor
-                                </button>
+                                {canManagePayments && (
+                                  srv.has_completed_deliveries ? (
+                                    <button
+                                      onClick={() => handleOpenPayModal(pm, null, srv)}
+                                      className="w-full mt-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                                    >
+                                      <DollarSign className="w-3.5 h-3.5 text-amber-400" /> Registrar Gasto/Pago en Servidor
+                                    </button>
+                                  ) : (
+                                    <div
+                                      className="w-full mt-2 py-1.5 bg-slate-950 text-slate-500 border border-slate-800 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-not-allowed"
+                                      title="Pago bloqueado: El servidor aún no tiene campañas con entregas completas y aprobadas."
+                                    >
+                                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Bloqueado (Faltan entregas)
+                                    </div>
+                                  )
+                                )}
                               </div>
                             ))}
                           </div>
@@ -895,13 +954,15 @@ export default function PmPayoutsManagement({ token }) {
                                         >
                                           <Printer className="w-3.5 h-3.5 text-blue-400" />
                                         </button>
-                                        <button
-                                          onClick={() => handleDeletePayment(pay.id)}
-                                          className="p-1.5 bg-slate-800 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded-lg transition-colors"
-                                          title="Anular Pago"
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
+                                        {canManagePayments && (
+                                          <button
+                                            onClick={() => handleDeletePayment(pay.id)}
+                                            className="p-1.5 bg-slate-800 hover:bg-rose-900/50 text-slate-400 hover:text-rose-400 rounded-lg transition-colors"
+                                            title="Anular Pago"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -1050,8 +1111,8 @@ export default function PmPayoutsManagement({ token }) {
                   {selectedPmForPay?.campaigns
                     ?.filter(c => !payForm.server_id || String(c.server_id) === String(payForm.server_id))
                     .map(c => (
-                      <option key={`camp-${c.id}`} value={c.id}>
-                        {c.name} ({c.status}) - Honorario: ${c.pm_fee.toFixed(2)} (Pendiente: ${c.pending_fee.toFixed(2)})
+                      <option key={`camp-${c.id}`} value={c.id} disabled={!c.deliveries_completed}>
+                        {c.deliveries_completed ? '✅ ' : '🔒 [BLOQUEADA] '}{c.name} ({c.approved_evidences}/{c.target_evidences || '∞'} entregas) - Pendiente: ${c.pending_fee.toFixed(2)}
                       </option>
                     ))
                   }
@@ -1156,20 +1217,39 @@ export default function PmPayoutsManagement({ token }) {
                 />
               </div>
 
-              {/* Buttons */}
-              <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setPayModalOpen(false)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingPay}
-                  className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black shadow-lg shadow-amber-500/20 flex items-center gap-2 disabled:opacity-50"
-                >
+              {(() => {
+                const selectedCamp = selectedPmForPay?.campaigns?.find(c => String(c.id) === String(payForm.campaign_id));
+                const serverCampaigns = (selectedPmForPay?.campaigns || []).filter(c => !payForm.server_id || String(c.server_id) === String(payForm.server_id));
+                const hasUnlockedInServer = serverCampaigns.some(c => c.deliveries_completed);
+                const isSelectionBlocked = Boolean(
+                  (selectedCamp && !selectedCamp.deliveries_completed) ||
+                  (!payForm.campaign_id && payForm.server_id && selectedPmForPay && !hasUnlockedInServer)
+                );
+                return (
+                  <>
+                    {isSelectionBlocked && (
+                      <div className="p-3 bg-amber-950/40 border border-amber-500/40 rounded-xl text-xs text-amber-200 flex items-start gap-2">
+                        <Lock className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                        <span>
+                          {selectedCamp?.payout_block_reason || 'Pago bloqueado: Solo se permite pagar al PM cuando las entregas de la campaña estén realizadas y aprobadas.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Buttons */}
+                    <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setPayModalOpen(false)}
+                        className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={submittingPay || isSelectionBlocked}
+                        className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black shadow-lg shadow-amber-500/20 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
                   {submittingPay ? (
                     <>
                       <div className="w-3.5 h-3.5 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
@@ -1180,8 +1260,11 @@ export default function PmPayoutsManagement({ token }) {
                       <Check className="w-4 h-4 stroke-[3]" /> Confirmar y Registrar Pago
                     </>
                   )}
-                </button>
-              </div>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
 
             </form>
           </div>

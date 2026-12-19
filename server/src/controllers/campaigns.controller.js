@@ -1,6 +1,7 @@
 const { db } = require('../db');
 const { logAudit } = require('../middleware/rbac');
-const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection } = require('../services/payableHours.service');
+const { calculatePayableDuration, calculateCampaignTotalPayableHours, buildEffectiveCampaignProjection, getCampaignPmDeliveryStatus } = require('../services/payableHours.service');
+const { computeCreatorCampaignSettlement } = require('./evidences.controller');
 
 function getCampaigns(req, res) {
   const { role, id: userId } = req.user;
@@ -89,7 +90,7 @@ function getCampaigns(req, res) {
 
     // Calculate campaign financials for authorized management roles
     let financials = null;
-    if (role === 'super_admin' || role === 'director_ops' || role === 'pm') {
+    if (role === 'super_admin' || role === 'director_ops' || role === 'director_pms' || role === 'pm') {
       const budget = parseFloat(c.budget_internal) || 0;
       const campPmFee = parseFloat(c.pm_fee) || 0;
 
@@ -233,8 +234,8 @@ function getCampaigns(req, res) {
           : 'Activo'
       };
 
-      // Strip internal payout & private hourly/fixed rates from non-admin/ops roles
-      if (role !== 'super_admin' && role !== 'director_ops') {
+      // Strip internal payout & private hourly/fixed rates from non-admin/director roles
+      if (role !== 'super_admin' && role !== 'director_ops' && role !== 'director_pms') {
         delete creatorObj.hourly_rate_internal;
         delete creatorObj.fixed_rate_internal;
       }
@@ -265,7 +266,7 @@ function getCampaigns(req, res) {
       evidences_progress_percentage: totalTargetEvidences > 0 ? Math.min(100, Math.round((actualEvs / totalTargetEvidences) * 100)) : null,
       hours_progress_percentage: totalTargetHours > 0 ? Math.min(100, Math.round((campaignPayableHours / totalTargetHours) * 100)) : null,
       ...(function () {
-        if (role !== 'super_admin' && role !== 'director_ops') {
+        if (role !== 'super_admin' && role !== 'director_ops' && role !== 'director_pms') {
           return { saved_projection: null, budget_projection: null };
         }
         const savedProjRow = db.prepare(`
@@ -612,8 +613,9 @@ function updateCampaign(req, res) {
   const effectivePmFee = pm_fee !== undefined ? (parseFloat(pm_fee) || 0) : (parseFloat(existing.pm_fee) || 0);
 
   if (status === 'completed' && existing.status !== 'completed') {
-    // Si la campaña tiene honorario de PM definido, liquidarlo automáticamente como gasto de la campaña
-    if (effectivePmFee > 0) {
+    // Si la campaña tiene honorario de PM definido, solo liquidarlo automáticamente si ya cumplió todas las entregas
+    const deliveryGate = getCampaignPmDeliveryStatus(db, campaignId);
+    if (effectivePmFee > 0 && deliveryGate?.deliveries_completed) {
       const existingTx = db.prepare(`
         SELECT id FROM server_financial_transactions
         WHERE campaign_id = ? AND category = 'pm_fee' AND type = 'expense_pm'
@@ -670,6 +672,17 @@ function updateCampaign(req, res) {
         'info',
         '/dashboard/creator?tab=campaigns'
       );
+
+      const settlement = computeCreatorCampaignSettlement(campaignId, cr.creator_id);
+      if (settlement && settlement.ready_for_payout && settlement.pending_payout_amount > 0) {
+        notifyStmt.run(
+          cr.creator_id,
+          'Pendiente de Pago Generado',
+          `La campaña "${existing.name}" finalizó y tus entregas revisadas generaron un pendiente de pago de ${settlement.pending_payout_amount.toFixed(2)} USD.`,
+          'success',
+          '/dashboard/creator?tab=evidences'
+        );
+      }
     }
     logAudit(req.user.id, 'CAMPAIGN_COMPLETED', 'campaigns', campaignId, { name: existing.name }, req);
   } else if (status === 'active' && existing.status === 'completed') {

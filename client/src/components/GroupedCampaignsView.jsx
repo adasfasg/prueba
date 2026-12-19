@@ -894,7 +894,7 @@ function CampaignCard({
       </div>
 
       {/* Budget & P&L Info (visible only to Admin & PM) */}
-      {(userRole === 'super_admin' || userRole === 'pm' || userRole === 'director_ops') && (
+      {(userRole === 'super_admin' || userRole === 'pm' || userRole === 'director_ops' || userRole === 'director_pms') && (
         <div className="p-3 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1 text-slate-400">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1317,7 +1317,7 @@ function CampaignDetailsModal({ campaign, userRole, onSaved, onClose }) {
           )}
         </div>
 
-        {(userRole === 'super_admin' || userRole === 'director_ops') && (
+        {(userRole === 'super_admin' || userRole === 'director_ops' || userRole === 'director_pms') && (
           <div className="pt-3 border-t border-slate-800 space-y-3">
             <button
               type="button"
