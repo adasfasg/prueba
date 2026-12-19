@@ -2627,31 +2627,52 @@ async function runTests() {
     const misuseTempRes = await makeRequest('GET', '/api/users', null, step1TempOnly.data.temp_token);
     assert(misuseTempRes.status === 403, 'CONFUSIÓN DE TOKEN: Rechaza usar temp_token 2FA como Bearer de acceso (403)');
 
-    // 34.3 Exponer dev_otp en pruebas locales y ocultarlo automáticamente en producción
+    // 34.3 Visibilidad de dev_otp: visible en Render/pruebas sin SMTP, oculto con ALLOW_DEV_OTP=false o SMTP en producción
     const prevNodeEnv = process.env.NODE_ENV;
     const prevAllowDevOtp = process.env.ALLOW_DEV_OTP;
+    const prevSmtpHost = process.env.SMTP_HOST;
+    const prevSmtpUser = process.env.SMTP_USER;
+    const prevSmtpPass = process.env.SMTP_PASS;
+
     delete process.env.ALLOW_DEV_OTP;
     process.env.NODE_ENV = 'production';
-    const noLeakLoginRes = await makeRequest('POST', '/api/auth/login', {
+    process.env.SMTP_HOST = 'smtp.example.com';
+    process.env.SMTP_USER = 'noreply@example.com';
+    process.env.SMTP_PASS = 'secret';
+    const prodWithSmtpRes = await makeRequest('POST', '/api/auth/login', {
       identifier: 'admin',
       password: 'PMForgeX2026!Admin'
     });
-    process.env.NODE_ENV = 'development';
-    const devPinVisibleRes = await makeRequest('POST', '/api/auth/login', {
+
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    const renderTestModeRes = await makeRequest('POST', '/api/auth/login', {
       identifier: 'admin',
       password: 'PMForgeX2026!Admin'
     });
-    process.env.NODE_ENV = prevNodeEnv || '';
-    if (!prevNodeEnv) delete process.env.NODE_ENV;
-    process.env.ALLOW_DEV_OTP = prevAllowDevOtp;
+
+    process.env.ALLOW_DEV_OTP = 'false';
+    const forcedHideRes = await makeRequest('POST', '/api/auth/login', {
+      identifier: 'admin',
+      password: 'PMForgeX2026!Admin'
+    });
+
+    if (prevNodeEnv) process.env.NODE_ENV = prevNodeEnv; else delete process.env.NODE_ENV;
+    if (prevAllowDevOtp) process.env.ALLOW_DEV_OTP = prevAllowDevOtp; else delete process.env.ALLOW_DEV_OTP;
+    if (prevSmtpHost) process.env.SMTP_HOST = prevSmtpHost;
+    if (prevSmtpUser) process.env.SMTP_USER = prevSmtpUser;
+    if (prevSmtpPass) process.env.SMTP_PASS = prevSmtpPass;
+
     assert(
-      noLeakLoginRes.status === 200 &&
-      noLeakLoginRes.data.requires_2fa === true &&
-      noLeakLoginRes.data.dev_otp === undefined &&
-      devPinVisibleRes.status === 200 &&
-      typeof devPinVisibleRes.data.dev_otp === 'string' &&
-      devPinVisibleRes.data.dev_otp.length === 6,
-      'PROTECCIÓN 2FA: Oculta dev_otp en producción y muestra PIN de 6 dígitos en modo pruebas'
+      prodWithSmtpRes.status === 200 &&
+      prodWithSmtpRes.data.dev_otp === undefined &&
+      forcedHideRes.status === 200 &&
+      forcedHideRes.data.dev_otp === undefined &&
+      renderTestModeRes.status === 200 &&
+      typeof renderTestModeRes.data.dev_otp === 'string' &&
+      renderTestModeRes.data.dev_otp.length === 6,
+      'PROTECCIÓN 2FA RENDER/PROD: Muestra PIN en Render sin SMTP para pruebas y lo oculta con SMTP o ALLOW_DEV_OTP=false'
     );
 
     // 34.4 Bloqueo tras 5 intentos fallidos de OTP (invalida código actual)

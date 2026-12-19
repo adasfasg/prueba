@@ -39,13 +39,17 @@ app.use((req, res, next) => {
 });
 
 // Strict Origin-aware CORS (allows configured origins, local dev, and same-host; blocks arbitrary third-party origins)
-const configuredOrigins = (process.env.CORS_ORIGINS || '')
-  .split(',')
+const configuredOrigins = [
+  ...(process.env.CORS_ORIGINS || '').split(','),
+  ...(process.env.CORS_ORIGIN || '').split(','),
+  process.env.RENDER_EXTERNAL_URL || ''
+]
   .map(o => o.trim())
-  .filter(Boolean);
+  .filter(Boolean)
+  .filter(o => o !== '*');
 
 app.use((req, res, next) => {
-  const reqHost = req.headers.host;
+  const reqHost = req.headers['x-forwarded-host'] || req.headers.host;
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
@@ -53,7 +57,7 @@ app.use((req, res, next) => {
       try {
         const parsed = new URL(origin);
         const isLocalDev = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-        const isSameHost = reqHost && parsed.host === reqHost;
+        const isSameHost = reqHost && String(reqHost).split(',')[0].trim() === parsed.host;
         if (isLocalDev || isSameHost) {
           return callback(null, true);
         }

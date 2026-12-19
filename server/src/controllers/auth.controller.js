@@ -27,10 +27,17 @@ function timingSafeCompareOtp(inputCode, storedCode) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function hasSmtpConfigured() {
+  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
 function shouldExposeDevOtp() {
   if (process.env.ALLOW_DEV_OTP === 'false') return false;
   if (process.env.ALLOW_DEV_OTP === 'true') return true;
-  return process.env.NODE_ENV !== 'production';
+  if (process.env.NODE_ENV === 'production' && hasSmtpConfigured()) {
+    return false;
+  }
+  return true;
 }
 
 function login(req, res) {
